@@ -3,7 +3,7 @@
    Picker : login → bin → blind count → saved on the phone → sent to Supabase (works offline)
    Manager: upload stock file (dashboard comes in the next step)
    ===================================================================== */
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const XLSX_URL  = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
 const NUM_FIELDS = ['counted', 'damage', 'sold'];
@@ -617,16 +617,12 @@ let stores = [], parsed = null;
 async function managerStart() {
   $('sub').textContent = ROLE[me.role] + (me.store_code ? ' · ' + me.store_code : '');
   $('mgrBox').classList.remove('hide');
+  document.querySelector('main').style.maxWidth = '1400px';
   const { data: st, error } = await sb.from('stores').select('id,code,name,bin_prefixes').order('code');
   if (error) return showMsg(errText(error), 'err');
   stores = st;
   $('upStore').innerHTML = st.map(s => `<option value="${s.id}">${esc(s.code)} – ${esc(s.name)}${s.bin_prefixes.length ? '' : ' (no bin code yet)'}</option>`).join('');
-  if (me.store_id) $('upStore').value = me.store_id;
-  if (!['store_head', 'store_manager', 'head'].includes(me.role)) {
-    $('upFile').disabled = true;
-    showMsg('City Managers cannot upload stock files. The dashboard comes in the next step.', 'warn');
-  }
-  loadUploads();
+  dashStart();
 }
 async function loadUploads() {
   const sid = Number($('upStore').value);
@@ -716,10 +712,12 @@ async function uploadStock() {
     showMsg(`✅ Stock uploaded for ${st.code}.\n${r.lines} bin+SKU lines · total qty ${r.total_qty}` + (r.changes ? `\n${r.changes} new SKU / qty increased in already counted bins (they need a recount).` : ''), 'ok');
     $('upFile').value = ''; parsed = null; $('upInfo').textContent = '';
     loadUploads();
+    if (typeof dashReload === 'function') dashReload(true);
   } catch (e) { showMsg('❌ Upload failed: ' + errText(e) + '\nNothing was changed. Try again.', 'err'); btn.disabled = false; }
   finally { btn.textContent = 'Upload'; }
 }
 
 /* ---------- Go ---------- */
 if (localStorage.getItem('cc_kb') === '1') { $('scan').setAttribute('inputmode', 'text'); $('kbBtn').style.background = '#2563eb'; }
-start().catch(e => { showMsg(errText(e), 'err'); showLogin(); });
+// wait until every script (also dash.js) is loaded
+document.addEventListener('DOMContentLoaded', () => start().catch(e => { showMsg(errText(e), 'err'); showLogin(); }));
