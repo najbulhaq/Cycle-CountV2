@@ -3,7 +3,7 @@
    Picker : login → bin → blind count → saved on the phone → sent to Supabase (works offline)
    Manager: upload stock file (dashboard comes in the next step)
    ===================================================================== */
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const XLSX_URL  = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
 const NUM_FIELDS = ['counted', 'damage', 'sold'];

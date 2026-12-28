@@ -6,6 +6,8 @@ const D = { view: 'all', storeId: null, tab: 'overview', all: null, one: null, h
 const T = {};                                  // tables on screen: id -> { title, head, rows, opt }
 const UPLOAD_ROLES = ['store_head', 'store_manager', 'head'];
 const ROUND_ROLES = ['store_manager', 'city_manager', 'head'];
+const DELETE_ROLES = ['store_head', 'store_manager', 'city_manager', 'head'];
+const DETAIL = ['Bins Counted', 'Bins Complete', 'Short Qty', 'Excess Qty', 'Damage Qty'];   // cards that open a list on double-click
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* ---------- number / date text ---------- */
@@ -38,12 +40,13 @@ function drawT(id, q) {
   const t = T[id], el = $('T_' + id);
   if (!t || !el) return;
   q = norm(q);
-  const idx = t.rows.map((r, i) => i).filter(i => !q || t.rows[i].join(' ').toLowerCase().includes(q) || (t.opt.total && i === t.rows.length - 1));
-  const head = t.head.map((h, i) => `<th class="${(t.opt.headCls || [])[i] || ''}">${esc(h)}</th>`).join('');
+  const nTot = t.opt.total === true ? 1 : (t.opt.total || 0), isTotal = i => i >= t.rows.length - nTot;   // TOTAL rows always stay
+  const idx = t.rows.map((r, i) => i).filter(i => !q || isTotal(i) || t.rows[i].join(' ').toLowerCase().includes(q));
+  const head = t.head.map((h, i) => `<th class="${(t.opt.headCls || [])[i] || ''}">${esc(h)}</th>`).join('') + (t.opt.action ? '<th></th>' : '');
   const body = idx.slice(0, 1000).map(i => {
-    const r = t.rows[i], isTot = t.opt.total && i === t.rows.length - 1, click = t.opt.onRow && !isTot && t.opt.onRow(i) != null;
+    const r = t.rows[i], isTot = isTotal(i), click = t.opt.onRow && !isTot && t.opt.onRow(i) != null;
     return `<tr class="${isTot ? 'total' : ''} ${click ? 'click' : ''}"${click ? ` onclick="${t.opt.onRow(i)}"` : ''}>` +
-      r.map(c => `<td class="${tone(c)}" title="${esc(c)}">${esc(c)}</td>`).join('') + '</tr>';
+      r.map(c => `<td class="${tone(c)}" title="${esc(c)}">${esc(c)}</td>`).join('') + (t.opt.action ? `<td>${t.opt.action(i)}</td>` : '') + '</tr>';
   }).join('');
   el.innerHTML = idx.length ? `<table><tr>${head}</tr>${body}</table>` +
     (idx.length > 1000 ? `<p class="muted">Showing first 1000 of ${idx.length} rows. CSV has all.</p>` : '') : '<p class="muted">No data.</p>';
@@ -85,7 +88,9 @@ function dashStart() {
   const many = stores.length > 1;
   $('dashBox').innerHTML = `
     <div class="card"><div class="dtop">
-      ${many ? `<div style="flex:2;min-width:240px"><label>Store</label><select id="dStore" onchange="pickStore(this.value)">
+      ${many ? `<div style="flex:1;min-width:200px"><label>Find store</label><input type="search" id="dFind" placeholder="🔍 Store code or name" autocomplete="off"
+        oninput="findStore(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();findStore(this.value,true);}"><div id="dFindInfo" class="muted" style="font-size:12px;min-height:14px"></div></div>
+      <div style="flex:2;min-width:240px"><label>Store</label><select id="dStore" onchange="pickStore(this.value)">
         <option value="">All stores (${stores.length})</option>${stores.map(s => `<option value="${s.id}">${esc(s.code)} – ${esc(s.name)}</option>`).join('')}</select></div>`
         : `<div style="flex:2"><label>Store</label><b>${stores[0] ? esc(stores[0].code + ' – ' + stores[0].name) : 'No store is linked to your login'}</b></div>`}
       <div><label>From date</label><input type="date" id="dFrom" onchange="dashReload()"></div>
@@ -98,6 +103,20 @@ function dashStart() {
   if (!stores.length) { $('dashBody').innerHTML = '<p class="msg err">No store is linked to your login. Ask the Head.</p>'; return; }
   if (many) pickStore(''); else pickStore(String(stores[0].id));
 }
+/* Store search: matching stores go to the top of the list, and the All-stores tables show only them */
+function findStore(q, go) {
+  const sel = $('dStore');
+  if (!sel) return;
+  q = norm(q);
+  const hit = s => !q || (s.code + ' ' + s.name).toLowerCase().includes(q), hits = stores.filter(hit);
+  const cur = sel.value;
+  sel.innerHTML = `<option value="">All stores (${stores.length})</option>` + hits.concat(stores.filter(s => !hit(s))).map(s =>
+    `<option value="${s.id}"${hit(s) ? '' : ' style="color:#9ca3af"'}>${esc(s.code)} – ${esc(s.name)}</option>`).join('');
+  sel.value = cur;
+  $('dFindInfo').textContent = q ? (hits.length ? `${hits.length} store(s) match${hits.length === 1 ? ' · press Enter to open' : ''}` : 'No store matches') : '';
+  if (D.view === 'all') ['acc', 'val', 'prog', 'month'].forEach(id => drawT(id, q));
+  if (go && hits.length === 1) pickStore(String(hits[0].id));
+}
 function pickStore(v) {
   if ($('dStore')) $('dStore').value = v;
   D.view = v ? 'store' : 'all';
@@ -105,27 +124,35 @@ function pickStore(v) {
   D.tab = 'overview';
   dashReload();
 }
+// The upload panel never moves (moving it into a tab got it deleted on redraw). It is only shown or hidden.
+function hideUpload() { const p = $('uploadPanel'); if (p) p.classList.add('hide'); }
 function range() { return { p_from: $('dFrom').value || null, p_to: $('dTo').value || null }; }
 async function dashReload() {
   const my = ++D.loading;
   clearMsg();
-  $('dashBody').innerHTML = '<p class="muted">Loading…</p>';
+  hideUpload();
+  const body = $('dashBody');
+  // keep the old screen (dimmed) while the new data loads, so the page does not jump
+  if (body.querySelector('table')) { body.style.opacity = '.45'; body.style.pointerEvents = 'none'; }
+  else body.innerHTML = '<p class="muted">⏳ Loading…</p>';
+  const done = () => { body.style.opacity = ''; body.style.pointerEvents = ''; };
   try {
     if (D.view === 'all') {
       const [a, h] = await Promise.all([sb.rpc('dash_all', range()), sb.rpc('dash_history')]);
       if (a.error) throw a.error; if (h.error) throw h.error;
       if (my !== D.loading) return;
       D.all = a.data; D.hist = h.data;
-      renderAll();
+      done(); renderAll();
     } else {
       const { data, error } = await sb.rpc('dash_store', Object.assign({ p_store: D.storeId }, range()));
       if (error) throw error;
       if (my !== D.loading) return;
       D.one = data;
-      renderStore();
+      done(); renderStore();
     }
   } catch (e) {
     if (my !== D.loading) return;
+    done();
     $('dashBody').innerHTML = `<p class="msg err">${esc(errText(e))}</p><button class="btn-sec" onclick="dashReload()">Try again</button>`;
   }
 }
@@ -134,6 +161,7 @@ async function dashReload() {
    ALL STORES (City Manager, Head, or a Store Manager with 2+ stores)
    ===================================================================== */
 function renderAll() {
+  hideUpload();
   Object.keys(T).forEach(k => delete T[k]);
   const a = D.all, tot = totalOf(a), open = i => `pickStore('${a[i].store_id}')`;
   const prog = a.map(s => [s.store_code, s.store_name, s.month + (s.round > 1 ? ' · R' + s.round : ''), nf(s.total_bins), nf(s.bins_complete), nf(s.bins_partial),
@@ -142,15 +170,16 @@ function renderAll() {
   const t2 = a.flatMap(rows2).concat(rows2(tot).map(r => r));
   const head = me.role === 'head'
     ? `<div class="card"><b>Month close</b><p class="muted" style="margin:6px 0">Use on the 1st of the month, after all counts are sent. Saves every store's result and clears the stock files.</p>
-       <button class="btn-red" onclick="newMonth()">Start New Month (all stores)</button></div>` : '';
+       <button class="btn-red" onclick="newMonth()">Start New Month (all stores)</button>
+       <p class="muted" style="margin:14px 0 6px">Remove trial / test data of every store (counts, rounds, month results):</p>
+       <button class="btn-red" onclick="clearAll()">🧹 Clear data of ALL stores</button></div>` : '';
   $('dashBody').innerHTML =
     tableCard('acc', 'Accuracy (bins counted in this round)', H1, a.map(row1).concat([row1(tot)]), { total: true, headCls: H1C, onRow: i => open(i), note: 'Tap a store to open it.' }) +
-    tableCard('val', 'Value variance', H2, t2, { headCls: H2C, onRow: i => i < a.length * 2 ? open(Math.floor(i / 2)) : null, note: 'Two rows per store: at Unit Price and at MRP. The last 2 rows are the TOTAL.' }) +
+    tableCard('val', 'Value variance', H2, t2, { total: 2, headCls: H2C, onRow: i => i < a.length * 2 ? open(Math.floor(i / 2)) : null, note: 'Two rows per store: at Unit Price and at MRP. The last 2 rows are the TOTAL.' }) +
     tableCard('prog', 'Progress (current round)', ['Node Code', 'Store Name', 'Round', 'Total Bins', 'Complete', 'Partial', 'Pending', 'CC %', 'Stock file updated'], prog, { total: true, onRow: i => open(i) }) +
     monthlyCard() + head;
   drawAllT();
-  // TOTAL rows of the value table in bold
-  const vt = $('T_val'); if (vt) [...vt.querySelectorAll('tr')].slice(-2).forEach(tr => tr.classList.add('total'));
+  if ($('dFind') && $('dFind').value) findStore($('dFind').value);
 }
 function monthlyCard() {
   const h = D.hist || [];
@@ -168,6 +197,7 @@ function monthlyCard() {
    ONE STORE
    ===================================================================== */
 function renderStore() {
+  hideUpload();
   Object.keys(T).forEach(k => delete T[k]);
   const d = D.one, s = d.summary, st = d.store;
   const p = n => s.total_bins ? n * 100 / s.total_bins : 0;
@@ -187,7 +217,8 @@ function renderStore() {
       <div class="row" style="margin-top:10px;flex-wrap:wrap">
         ${stores.length > 1 ? `<button class="btn-sec" onclick="pickStore('')">← All stores</button>` : ''}
         ${ROUND_ROLES.includes(me.role) ? `<button class="btn-sec" onclick="newRound()">Start New Round (this store)</button>` : ''}
-        ${me.role === 'head' ? `<button class="btn-red" onclick="newMonth()">Start New Month (all stores)</button>` : ''}
+        ${me.role === 'head' ? `<button class="btn-red" onclick="newMonth()">Start New Month (all stores)</button>
+          <button class="btn-red" onclick="clearStore()">🧹 Clear data (this store)</button>` : ''}
       </div>
     </div>
     <div class="dtabs">${tabs.map(t => `<button class="${D.tab === t[0] ? 'on' : ''}" onclick="storeTab('${t[0]}')">${t[1]}</button>`).join('')}</div>
@@ -198,16 +229,18 @@ function storeTab(t) {
   D.tab = t;
   document.querySelectorAll('.dtabs button').forEach(b => b.classList.toggle('on', b.getAttribute('onclick') === `storeTab('${t}')`));
   Object.keys(T).forEach(k => delete T[k]);
-  const d = D.one, s = d.summary, body = $('tabBody'), panel = $('uploadPanel');
-  panel.classList.add('hide');
-  $('mgrBox').appendChild(panel);
+  hideUpload();
+  const d = D.one, s = d.summary, body = $('tabBody');
   if (t === 'overview') {
     const racks = d.racks, rc = x => racks.filter(r => r[1] === x).length;
     const cards = [['Total Racks', racks.length], ['Racks Complete', rc('Complete')], ['Racks Partial', rc('Partial')], ['Racks Pending', rc('Pending')],
       ['Total Bins', s.total_bins], ['Bins Complete', s.bins_complete], ['Bins Partial', s.bins_partial], ['Bins Pending', s.bins_pending],
       ['Bins Counted', s.bins_counted], ['Short Qty', s.short_qty], ['Excess Qty', s.excess_qty], ['Damage Qty', s.damage_qty], ['Sold Qty', s.sold_qty],
       ['Qty Accuracy', pc(s.qty_accuracy)], ['Bin Accuracy', pc(s.bin_accuracy)], ['SKU Accuracy', pc(s.sku_accuracy)]];
-    body.innerHTML = `<div class="cards">${cards.map(c => `<div>${c[0]}<b>${typeof c[1] === 'string' ? esc(c[1]) : nf(c[1])}</b></div>`).join('')}</div>` +
+    body.innerHTML = `<p class="muted" style="margin:0 0 8px">Double-click a <b style="color:#2563eb">blue</b> card to open its list (with date filter and CSV).</p>
+      <div class="cards">${cards.map(c => DETAIL.includes(c[0])
+        ? `<div class="tap" ondblclick="openDetail('${c[0]}')" title="Double-click to open the list">${c[0]} ⧉<b>${nf(c[1])}</b></div>`
+        : `<div>${c[0]}<b>${typeof c[1] === 'string' ? esc(c[1]) : nf(c[1])}</b></div>`).join('')}</div>` +
       tableCard('acc', 'Accuracy', H1, [row1(s)], { noSearch: true, headCls: H1C }) +
       tableCard('val', 'Value variance', H2, rows2(s), { noSearch: true, headCls: H2C });
   } else if (t === 'racks') {
@@ -217,7 +250,7 @@ function storeTab(t) {
       { note: 'Status = this round. Last CC = last count ever (all months).' });
   } else if (t === 'bins') {
     const rows = d.bins.slice().sort((a, b) => sortN(a[0], b[0])).map(b => [b[0], b[1], b[2], nf(b[3]), nf(b[4]), dd(b[5]), b[6] || '', b[7] ? nf(b[7]) : '', b[8] ? nf(b[8]) : '']);
-    body.innerHTML = tableCard('bins', 'Bins (current status)', ['Bin', 'Rack', 'Status', 'SKUs', 'System Qty', 'Counted On', 'Counted By', 'New SKUs', 'Qty Up'], rows,
+    body.innerHTML = '<p class="muted" style="margin:0 0 8px">To delete a wrong count: Overview → double-click <b>Bins Counted</b> → 🗑 Delete.</p>' + tableCard('bins', 'Bins (current status)', ['Bin', 'Rack', 'Status', 'SKUs', 'System Qty', 'Counted On', 'Counted By', 'New SKUs', 'Qty Up'], rows,
       { note: 'Type Pending, Partial or Complete in Search to filter.' });
   } else if (t === 'pickers') {
     body.innerHTML = tableCard('pickers', 'Picker wise (every count, also recounts)', ['Date', 'Picker', 'Racks', 'Bins', 'SKU Lines', 'System Qty', 'Counted Qty', 'Short', 'Excess', 'Damage', 'Sold', 'Minutes'],
@@ -234,10 +267,11 @@ function storeTab(t) {
     body.innerHTML = tableCard('hist', 'Closed months and rounds', ['Month', 'Round', 'CC %', 'Bins Complete', 'Total Bins', 'Bin Acc %', 'SKU Acc %', 'Qty Acc %', 'Short Qty', 'Excess Qty', 'Short Value (Unit)', 'Excess Value (Unit)', 'Closed At'],
       d.history.map(h => { const r = h.result; return [h.month, h.round, pc(r.cc_pct), nf(r.bins_complete), nf(r.total_bins), pc(r.bin_accuracy), pc(r.sku_accuracy), pc(r.qty_accuracy),
         nf(r.short_qty), nf(r.excess_qty), rs(r.unit.short_value), rs(r.unit.excess_value), dt(h.closed_at)]; }));
+  } else if (t === 'detail') {
+    return openDetail(D.detail);
   } else if (t === 'upload') {
     body.innerHTML = '';
-    body.appendChild(panel);
-    panel.classList.remove('hide');
+    $('uploadPanel').classList.remove('hide');      // shown in its own place, right below the tabs
     $('upStore').value = D.storeId;
     $('upFile').value = ''; parsed = null; $('upInfo').textContent = ''; $('upBtn').disabled = true;
     loadUploads();
@@ -261,4 +295,95 @@ async function newMonth() {
   if (error) return showMsg('❌ New month NOT started: ' + error.message, 'err');
   showMsg(`✅ New month started. ${data.stores_closed} stores closed and saved.\nNow upload the new stock file for every store.`, 'ok');
   dashReload();
+}
+
+/* =====================================================================
+   DETAIL PAGES (double-click on a card): own date filter + CSV
+   ===================================================================== */
+function detailData(name) {
+  const d = D.one, I = d.issues;
+  const iss = (col, extra) => I.filter(r => Number(r[col]) > 0).map(r => ({ date: r[0], qty: Number(r[col]), row: extra(r) }));
+  if (name === 'Bins Counted') return {
+    title: 'Bins Counted (latest count of each bin)', qtyLabel: 'bins',
+    head: ['Date', 'Picker', 'Bin', 'Rack', 'Status', 'SKU Lines', 'System Qty', 'Counted', 'Short', 'Excess', 'Damage', 'Sold', 'Saved At'],
+    items: d.counted.map(r => ({ date: r[0], qty: 1, id: r[12], bin: r[2],
+      row: [dd(r[0]), r[1], r[2], r[3], r[11], nf(r[4]), nf(r[5]), nf(r[6]), nf(r[7]), nf(r[8]), nf(r[9]), nf(r[10]), dt(r[13])] })) };
+  if (name === 'Bins Complete') return {
+    title: 'Bins Complete (current status)', qtyLabel: 'bins',
+    head: ['Counted On', 'Counted By', 'Bin', 'Rack', 'SKUs', 'System Qty'],
+    items: d.bins.filter(b => b[2] === 'Complete').map(b => ({ date: b[5], qty: 1, row: [dd(b[5]), b[6] || '', b[0], b[1], nf(b[3]), nf(b[4])] })) };
+  if (name === 'Short Qty') return {
+    title: 'Short Qty (found less than system)', qtyLabel: 'short qty',
+    head: ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Short', 'Short Value (Unit)', 'Short Value (MRP)', 'Remarks'],
+    items: iss(8, r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], nf(r[6]), nf(r[7]), nf(r[8]), rs(r[12]), rs(r[13]), r[14] || '']) };
+  if (name === 'Excess Qty') return {
+    title: 'Excess Qty (found more than system)', qtyLabel: 'excess qty',
+    head: ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Excess', 'Excess Value (Unit)', 'Excess Value (MRP)', 'Remarks'],
+    items: iss(9, r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], nf(r[6]), nf(r[7]), nf(r[9]), rs(r[12]), rs(r[13]), r[14] || '']) };
+  if (name === 'Damage Qty') return {
+    title: 'Damage Qty', qtyLabel: 'damage qty',
+    head: ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'Counted', 'Damage', 'Remarks'],
+    items: iss(10, r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], nf(r[7]), nf(r[10]), r[14] || '']) };
+  return { title: name, head: [], items: [] };
+}
+function openDetail(name) {
+  D.tab = 'detail'; D.detail = name;
+  document.querySelectorAll('.dtabs button').forEach(b => b.classList.remove('on'));
+  Object.keys(T).forEach(k => delete T[k]);
+  hideUpload();
+  $('tabBody').innerHTML = `<div class="card">
+      <div class="bar"><button class="btn-sec" onclick="storeTab('overview')">← Back</button><b style="font-size:17px">${esc(name)}</b><span></span></div>
+      <div class="dtop">
+        <div><label>From date</label><input type="date" id="xFrom" value="${$('dFrom').value}" onchange="drawDetail()"></div>
+        <div><label>To date</label><input type="date" id="xTo" value="${$('dTo').value}" onchange="drawDetail()"></div>
+        <div style="min-width:0"><button class="btn-sec" onclick="$('xFrom').value='';$('xTo').value='';drawDetail()">All dates</button></div>
+      </div>
+      <p class="muted" id="xInfo" style="margin-bottom:0"></p></div>
+    <div id="xTable"></div>`;
+  drawDetail();
+  window.scrollTo(0, 0);
+}
+function drawDetail() {
+  const x = detailData(D.detail), f = $('xFrom').value, t = $('xTo').value;
+  const list = x.items.filter(i => (!f || (i.date && i.date >= f)) && (!t || (i.date && i.date <= t)));
+  const canDel = D.detail === 'Bins Counted' && DELETE_ROLES.includes(me.role);
+  $('xInfo').textContent = `${list.length} rows · total ${x.qtyLabel}: ${nf(list.reduce((a, i) => a + i.qty, 0))}` +
+    (f || t ? ` · ${f ? dd(f) : '…'} to ${t ? dd(t) : '…'}` : ' · all dates of this round') +
+    (canDel ? ' · 🗑 Delete removes a WRONG count so the bin can be counted again.' : '');
+  $('xTable').innerHTML = tableCard('detail', x.title, x.head, list.map(i => i.row),
+    canDel ? { action: i => `<button class="btn-red btn-sm" onclick="delCount('${list[i].id}', '${esc(list[i].bin)}')">🗑 Delete</button>` } : {});
+  drawT('detail', '');
+}
+
+/* =====================================================================
+   CLEAR DATA
+   ===================================================================== */
+async function delCount(id, bin) {
+  if (!confirm(`Delete the count of bin ${bin}?\n\nUse this only for a WRONG entry.\nThe bin goes back to its earlier count (or to Pending) and a picker can count it again.\nThe delete is saved in the log.`)) return;
+  const { error } = await sb.rpc('delete_count', { p_session: id });
+  if (error) return showMsg('❌ Not deleted: ' + error.message, 'err');
+  await dashReload();
+  showMsg(`✅ Count of bin ${bin} deleted. The picker can count it again (press ⟳ Update list in the app).`, 'ok');
+}
+async function clearStore() {
+  const st = D.one.store;
+  const code = prompt(`CLEAR ALL DATA of ${st.code} – ${st.name}?\n\nEvery count, round and month result of this store is deleted. Use it to remove trial / test data.\n\nType the store code to confirm:  ${st.code}`);
+  if (code == null) return;
+  if (code.trim().toUpperCase() !== st.code.toUpperCase()) return showMsg('The store code did not match. Nothing was deleted.', 'warn');
+  const keep = confirm('Keep the stock file of this store?\n\nOK = keep it (only counts are deleted)\nCancel = delete the stock file too');
+  const { data, error } = await sb.rpc('clear_store_data', { p_store: st.id, p_keep_stock: keep });
+  if (error) return showMsg('❌ Not cleared: ' + error.message, 'err');
+  D.tab = 'overview';
+  await dashReload();
+  showMsg(`✅ ${data.store}: ${data.counts_deleted} counts deleted. Round 1 starts fresh.${data.stock_kept ? ' Stock file kept.' : ' Stock file deleted, upload a new one.'}`, 'ok');
+}
+async function clearAll() {
+  const word = prompt('CLEAR DATA OF ALL STORES?\n\nEvery count, round and month result of EVERY store is deleted. Use it only to remove trial / test data before going live.\n\nType  DELETE ALL  to confirm:');
+  if (word == null) return;
+  if (word.trim().toUpperCase() !== 'DELETE ALL') return showMsg('You did not type DELETE ALL. Nothing was deleted.', 'warn');
+  const keep = confirm('Keep the stock files?\n\nOK = keep them (only counts are deleted)\nCancel = delete the stock files too');
+  const { data, error } = await sb.rpc('clear_all_data', { p_keep_stock: keep });
+  if (error) return showMsg('❌ Not cleared: ' + error.message, 'err');
+  await dashReload();
+  showMsg(`✅ ${data.stores} stores cleared · ${data.counts_deleted} counts deleted.${data.stock_kept ? ' Stock files kept.' : ' Stock files deleted, upload new ones.'}`, 'ok');
 }
