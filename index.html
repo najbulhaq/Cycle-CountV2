@@ -58,11 +58,6 @@
   .bar{display:flex;justify-content:space-between;align-items:center;font-size:14px;margin-bottom:6px;gap:8px}
   .list table{width:100%;border-collapse:collapse;font-size:14px;margin-top:8px}
   .list th,.list td{text-align:left;padding:7px 6px;border-bottom:1px solid #f3f4f6;vertical-align:top}
-  #camBox{position:fixed;inset:0;background:#000;z-index:30;display:none;flex-direction:column}
-  #camBox video{flex:1;width:100%;object-fit:cover}
-  #camBox .aim{position:absolute;left:10%;right:10%;top:45%;height:3px;background:#f59e0b;box-shadow:0 0 8px #f59e0b}
-  #camBox .ctl{padding:14px;display:flex;gap:8px;background:#111827}
-  #camBox .ctl span{color:#fff;flex:1;align-self:center;font-size:14px}
   #status{font-size:14px;margin-top:6px;min-height:18px}
   /* dashboard */
   .dtop{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end}
@@ -127,7 +122,6 @@
       <div class="row">
         <input class="grow" type="search" id="binSearch" placeholder="🔍 Scan or type bin" autocomplete="off" autocapitalize="characters"
                oninput="renderBins()" onkeydown="if(event.key==='Enter'){event.preventDefault();binEnter(this.value);}">
-        <button type="button" class="scanbtn" onclick="openCam('bin')" title="Scan bin with camera">📷</button>
       </div>
       <div id="binFilter"></div>
       <select id="binSel" style="margin-top:8px" onchange="if(this.value) openBin(this.value)"></select>
@@ -138,10 +132,9 @@
       <div class="bar"><b id="binTitle"></b><button type="button" class="btn-sec btn-sm" onclick="closeBin()">✕ Close</button></div>
       <div id="binNote" style="font-size:14px;font-weight:600;color:#92400e"></div>
       <div class="row" style="margin-top:8px">
-        <input class="grow" type="search" id="scan" placeholder="🔍 Scan item" autocomplete="off" inputmode="none"
+        <input class="grow" type="search" id="scan" placeholder="🔍 Scan item (HHD scanner)" autocomplete="off" inputmode="none"
                onkeydown="if(event.key==='Enter'){event.preventDefault();itemEnter(this.value);this.value='';}">
         <button type="button" class="btn-sec" id="kbBtn" onclick="toggleKeyboard()" title="Show keyboard">⌨️</button>
-        <button type="button" class="scanbtn" onclick="openCam('item')" title="Scan item with camera">📷</button>
       </div>
       <div class="row" style="margin-top:8px">
         <button type="button" id="mGood" class="btn-pri" style="flex:1" onclick="setMode('good')">✅ Good</button>
@@ -163,7 +156,6 @@
       <label>Scan a product or type SKU / barcode / name</label>
       <div class="row">
         <input class="grow" type="search" id="infoQ" autocomplete="off" onkeydown="if(event.key==='Enter'){event.preventDefault();lookupInfo(this.value);}">
-        <button type="button" class="scanbtn" onclick="openCam('info')">📷</button>
       </div>
       <button type="button" class="btn-sec" style="width:100%;margin-top:8px" onclick="lookupInfo($('infoQ').value)">Show bins</button>
       <div id="infoStatus" class="muted" style="margin-top:6px"></div>
@@ -205,11 +197,6 @@
       <button class="btn-red" style="flex:1;padding:14px" onclick="exDecide(true)">✔ Confirm excess</button>
     </div>
   </div>
-</div>
-
-<div id="camBox">
-  <video id="camVideo" playsinline muted></video><div class="aim"></div>
-  <div class="ctl"><span id="camText">Point the camera at the barcode</span><button class="btn-red" onclick="closeCam()">Close</button></div>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>

@@ -3,9 +3,8 @@
    Picker : login → bin → blind count → saved on the phone → sent to Supabase (works offline)
    Manager: upload stock file (dashboard comes in the next step)
    ===================================================================== */
-const APP_VERSION = '2.3.2';
+const APP_VERSION = '2.3.3';
 const XLSX_URL  = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
-const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
 const DRAFT_V = 3;                     // drafts of older app versions are not used
 
 const $ = id => document.getElementById(id);
@@ -447,7 +446,7 @@ function toggleKeyboard() {
 // A scanner "types" fast + Enter. If nothing has focus while a bin is open, send the keys to the scan box.
 document.addEventListener('keydown', e => {
   const a = document.activeElement;
-  if (!cur || exPending || e.ctrlKey || e.altKey || e.metaKey || $('camBox').style.display === 'flex') return;
+  if (!cur || exPending || e.ctrlKey || e.altKey || e.metaKey ) return;
   if (!a || a === document.body || a.tagName === 'BUTTON' || a.tagName === 'SELECT') {
     if (e.key.length === 1 || e.key === 'Enter') $('scan').focus();
   }
@@ -622,48 +621,35 @@ async function lookupInfo(q) {
   $('infoQ').select();
 }
 
-/* ---------- Camera scan ---------- */
-let camStream = null, camTimer = null, zx = null, camMode = '';
-async function openCam(mode) {
-  camMode = mode;
-  $('camBox').style.display = 'flex';
-  $('camText').textContent = 'Point the camera at the barcode';
-  const v = $('camVideo');
-  try {
-    if ('BarcodeDetector' in window) {
-      camStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
-      v.srcObject = camStream; await v.play();
-      const det = new BarcodeDetector();
-      const tick = async () => {
-        if (!camStream) return;
-        try { const r = await det.detect(v); if (r.length) return camHit(r[0].rawValue); } catch (e) {}
-        camTimer = setTimeout(tick, 150);
-      };
-      tick();
-    } else {
-      $('camText').textContent = 'Starting camera…';
-      await loadScript(ZXING_URL);
-      zx = new ZXing.BrowserMultiFormatReader();
-      await zx.decodeFromConstraints({ video: { facingMode: 'environment' } }, v, res => { if (res) camHit(res.getText()); });
-      $('camText').textContent = 'Point the camera at the barcode';
-    }
-  } catch (e) { $('camText').textContent = '❌ Camera not available: ' + (e.message || e); }
+/* ---------- HHD scanner without Enter ----------
+   Some HHD scanners put the barcode in the box but do not press Enter.
+   Scan box (keyboard off): anything that arrives is a scan, so it is taken 0.3 s after the last character.
+   Other boxes, or keyboard on: taken only if the characters came very fast (a scanner, not a person). Enter still works. */
+function autoScan(id, fn, always) {
+  const el = $(id);
+  if (!el) return;
+  let t0 = 0, last = 0, n = 0, prevLen = 0, fast = false, timer = null;
+  el.addEventListener('input', () => {
+    const now = Date.now(), len = el.value.length;
+    if (len <= prevLen || now - last > 400) { t0 = now; n = 0; fast = false; prevLen = 0; }   // a new entry starts
+    const jump = len - prevLen;
+    n++; last = now; prevLen = len;
+    if (jump >= 4 || (n >= 4 && (now - t0) / (n - 1) < 70)) fast = true;
+    clearTimeout(timer);
+    if (!el.value.trim()) return;
+    timer = setTimeout(() => {
+      const v = el.value.trim();
+      if (v.length < 3 || !(fast || always())) return;
+      prevLen = 0; last = 0; fast = false; fn(v);
+    }, 300);
+  });
+  el.addEventListener('keydown', e => { if (e.key === 'Enter') { clearTimeout(timer); prevLen = 0; last = 0; fast = false; } });
 }
-function closeCam() {
-  clearTimeout(camTimer);
-  if (camStream) camStream.getTracks().forEach(t => t.stop());
-  camStream = null;
-  if (zx) { try { zx.reset(); } catch (e) {} zx = null; }
-  $('camVideo').srcObject = null;
-  $('camBox').style.display = 'none';
-}
-function camHit(text) {
-  const m = camMode;
-  closeCam();
-  if (m === 'bin') binEnter(text);
-  else if (m === 'item') itemEnter(text);
-  else { $('infoQ').value = text; lookupInfo(text); }
-}
+document.addEventListener('DOMContentLoaded', () => {
+  autoScan('scan', v => { $('scan').value = ''; itemEnter(v); }, () => $('scan').getAttribute('inputmode') === 'none');
+  autoScan('binSearch', v => binEnter(v), () => false);
+  autoScan('infoQ', v => lookupInfo(v), () => false);
+});
 
 /* =====================================================================
    MANAGERS: upload stock file (dashboard comes in step 3)
