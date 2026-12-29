@@ -1,5 +1,5 @@
 /* Cycle Count – service worker: app opens without network. Change V when you want every phone to drop the old copy. */
-const V = 'cc2-v6';
+const V = 'cc2-v7';
 const SHELL = ['./', 'index.html', 'app.js', 'dash.js', 'config.js', 'manifest.json', 'icon-192.png', 'icon-512.png',
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js',
   'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js'];

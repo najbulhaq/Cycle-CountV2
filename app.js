@@ -3,7 +3,7 @@
    Picker : login → bin → blind count → saved on the phone → sent to Supabase (works offline)
    Manager: upload stock file (dashboard comes in the next step)
    ===================================================================== */
-const APP_VERSION = '2.3.1';
+const APP_VERSION = '2.3.2';
 const XLSX_URL  = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
 const DRAFT_V = 3;                     // drafts of older app versions are not used
@@ -344,11 +344,12 @@ function itemEnter(text) {
   askExcess({ kind: 'more', i, field, text: `<b>${esc(it.name)}</b><br>System qty is <b>${it.sys}</b>, you already have <b>${total(it)}</b>.<br><br>This scan is <b>MORE than the system qty</b>.` });
 }
 function scanned(i, field, excess) {
+  if (i > 0) { cur.items.unshift(cur.items.splice(i, 1)[0]); i = 0; }   // the scanned SKU moves to the top of the list
   const it = cur.items[i];
   hit = i; render(); saveDraft();
   if (excess) beep(false); else beep(true);
   setStatus(`${field === 'damage' ? '⚠️ Damage' : '✅'} <b>${esc(it.name)}</b> → ${it.extra || excess ? 'EXCESS ' + excessOf(it) : 'pending ' + pendingOf(it)}`, !excess);
-  const el = $('sku' + i); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  const box = $('scan').closest('.card') || $('skuList'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });   // scan box + top card in view
   focusScan();
 }
 
