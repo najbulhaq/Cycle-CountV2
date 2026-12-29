@@ -4,9 +4,10 @@
    ===================================================================== */
 const D = { view: 'all', storeId: null, tab: 'overview', all: null, one: null, hist: null, loading: 0 };
 const T = {};                                  // tables on screen: id -> { title, head, rows, opt }
-const UPLOAD_ROLES = ['store_head', 'store_manager', 'head'];
+const UPLOAD_ROLES = ['store_manager', 'head'];
 const ROUND_ROLES = ['store_manager', 'city_manager', 'head'];
-const DELETE_ROLES = ['store_head', 'store_manager', 'city_manager', 'head'];
+const ACT_ROLES = ['store_manager', 'city_manager', 'head'];      // undo, excess approval, move tasks, Users & Stores
+const ESCALATE = { city_manager: 24, head: 48 };                   // excess waiting this many hours shows to them
 const DETAIL = ['Bins Counted', 'Bins Complete', 'Short Qty', 'Excess Qty', 'Damage Qty'];   // cards that open a list on double-click
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -98,10 +99,15 @@ function dashStart() {
       <div style="min-width:0"><button class="btn-sec" onclick="$('dFrom').value='';$('dTo').value='';dashReload(true)">All dates</button></div>
       <div style="min-width:0"><button class="btn-sec" onclick="dashReload(true)">⟳ Refresh</button></div>
       <div style="min-width:0;margin-left:auto"><button class="btn-red" onclick="logout()">Logout</button></div>
-    </div><div class="muted" style="margin-top:8px">Dates filter the accuracy tables, pickers and issues. Racks, bins and progress always show the current status.</div></div>
+    </div><div class="muted" style="margin-top:8px">Dates filter the accuracy tables, pickers and issues. Racks, bins and progress always show the current status.</div>
+    <div class="row" style="margin-top:10px;flex-wrap:wrap">
+      <button class="btn-sec" id="exBtn" onclick="openView('excess')">⚠ Excess approvals</button>
+      ${ACT_ROLES.includes(me.role) ? `<button class="btn-sec" onclick="openView('admin')">👥 Users &amp; Stores</button>` : ''}
+    </div></div>
     <div id="dashBody"><p class="muted">Loading…</p></div>`;
   if (!stores.length) { $('dashBody').innerHTML = '<p class="msg err">No store is linked to your login. Ask the Head.</p>'; return; }
   if (many) pickStore(''); else pickStore(String(stores[0].id));
+  loadExcessBadge();
 }
 /* Store search: matching stores go to the top of the list, and the All-stores tables show only them */
 function findStore(q, go) {
@@ -117,6 +123,7 @@ function findStore(q, go) {
   if (D.view === 'all') ['acc', 'val', 'prog', 'month'].forEach(id => drawT(id, q));
   if (go && hits.length === 1) pickStore(String(hits[0].id));
 }
+function openView(v) { D.view = v; dashReload(); }
 function pickStore(v) {
   if ($('dStore')) $('dStore').value = v;
   D.view = v ? 'store' : 'all';
@@ -137,7 +144,17 @@ async function dashReload() {
   else body.innerHTML = '<p class="muted">⏳ Loading…</p>';
   const done = () => { body.style.opacity = ''; body.style.pointerEvents = ''; };
   try {
-    if (D.view === 'all') {
+    if (D.view === 'excess') {
+      const { data, error } = await sb.rpc('excess_queue');
+      if (error) throw error;
+      if (my !== D.loading) return;
+      D.queue = data; done(); renderExcessView(); badge(data);
+    } else if (D.view === 'admin') {
+      const [a, l] = await Promise.all([sb.rpc('admin_list'), sb.rpc('admin_log')]);
+      if (a.error) throw a.error; if (l.error) throw l.error;
+      if (my !== D.loading) return;
+      D.adm = a.data; D.admLog = l.data; done(); renderAdmin();
+    } else if (D.view === 'all') {
       const [a, h] = await Promise.all([sb.rpc('dash_all', range()), sb.rpc('dash_history')]);
       if (a.error) throw a.error; if (h.error) throw h.error;
       if (my !== D.loading) return;
@@ -202,8 +219,10 @@ function renderStore() {
   const d = D.one, s = d.summary, st = d.store;
   const p = n => s.total_bins ? n * 100 / s.total_bins : 0;
   const up = d.upload;
+  const unv = d.excess.filter(x => x[12] === 'unverified').length, mopen = d.moves.filter(m => m[8] === 'open').length;
   const tabs = [['overview', 'Overview'], ['racks', 'Racks'], ['bins', 'Bins'], ['pickers', 'Pickers'], ['issues', `Issues (${d.issues.length})`],
-    ['recount', `Recount (${d.changes.length})`], ['history', 'History']];
+    ['excess', `${unv ? '🔴 ' : ''}Excess (${unv} to check)`], ['moves', `Moves (${mopen} open)`],
+    ['recount', `Recount (${d.changes.length})`], ['history', 'History'], ['log', 'Change log']];
   if (UPLOAD_ROLES.includes(me.role)) tabs.push(['upload', '⬆ Upload stock']);
   $('dashBody').innerHTML = `
     <div class="card">
@@ -235,12 +254,15 @@ function storeTab(t) {
     const racks = d.racks, rc = x => racks.filter(r => r[1] === x).length;
     const cards = [['Total Racks', racks.length], ['Racks Complete', rc('Complete')], ['Racks Partial', rc('Partial')], ['Racks Pending', rc('Pending')],
       ['Total Bins', s.total_bins], ['Bins Complete', s.bins_complete], ['Bins Partial', s.bins_partial], ['Bins Pending', s.bins_pending],
-      ['Bins Counted', s.bins_counted], ['Short Qty', s.short_qty], ['Excess Qty', s.excess_qty], ['Damage Qty', s.damage_qty], ['Sold Qty', s.sold_qty],
+      ['Bins Counted', s.bins_counted], ['Short Qty', s.short_qty], ['Excess Qty', s.excess_qty], ['Unverified Excess', s.unverified_qty], ['Damage Qty', s.damage_qty], ['Sold Qty', s.sold_qty],
       ['Qty Accuracy', pc(s.qty_accuracy)], ['Bin Accuracy', pc(s.bin_accuracy)], ['SKU Accuracy', pc(s.sku_accuracy)]];
     body.innerHTML = `<p class="muted" style="margin:0 0 8px">Double-click a <b style="color:#2563eb">blue</b> card to open its list (with date filter and CSV).</p>
-      <div class="cards">${cards.map(c => DETAIL.includes(c[0])
+      <div class="cards">${cards.map(c => c[0] === 'Unverified Excess'
+        ? `<div class="tap" style="border-color:#dc2626" ondblclick="storeTab('excess')" title="Double-click to check them">${c[0]} ⧉<b style="color:${Number(c[1]) ? '#b91c1c' : ''}">${nf(c[1])}</b></div>`
+        : DETAIL.includes(c[0])
         ? `<div class="tap" ondblclick="openDetail('${c[0]}')" title="Double-click to open the list">${c[0]} ⧉<b>${nf(c[1])}</b></div>`
         : `<div>${c[0]}<b>${typeof c[1] === 'string' ? esc(c[1]) : nf(c[1])}</b></div>`).join('')}</div>` +
+      `<p class="muted" style="margin:0 0 8px">Excess counts in the tables only after a manager approves it. Unverified excess is shown apart.</p>` +
       tableCard('acc', 'Accuracy', H1, [row1(s)], { noSearch: true, headCls: H1C }) +
       tableCard('val', 'Value variance', H2, rows2(s), { noSearch: true, headCls: H2C });
   } else if (t === 'racks') {
@@ -250,15 +272,16 @@ function storeTab(t) {
       { note: 'Status = this round. Last CC = last count ever (all months).' });
   } else if (t === 'bins') {
     const rows = d.bins.slice().sort((a, b) => sortN(a[0], b[0])).map(b => [b[0], b[1], b[2], nf(b[3]), nf(b[4]), dd(b[5]), b[6] || '', b[7] ? nf(b[7]) : '', b[8] ? nf(b[8]) : '']);
-    body.innerHTML = '<p class="muted" style="margin:0 0 8px">To delete a wrong count: Overview → double-click <b>Bins Counted</b> → 🗑 Delete.</p>' + tableCard('bins', 'Bins (current status)', ['Bin', 'Rack', 'Status', 'SKUs', 'System Qty', 'Counted On', 'Counted By', 'New SKUs', 'Qty Up'], rows,
+    body.innerHTML = '<p class="muted" style="margin:0 0 8px">To undo a wrong count: Overview → double-click <b>Bins Counted</b> → ↩ Undo.</p>' + tableCard('bins', 'Bins (current status)', ['Bin', 'Rack', 'Status', 'SKUs', 'System Qty', 'Counted On', 'Counted By', 'New SKUs', 'Qty Up'], rows,
       { note: 'Type Pending, Partial or Complete in Search to filter.' });
   } else if (t === 'pickers') {
     body.innerHTML = tableCard('pickers', 'Picker wise (every count, also recounts)', ['Date', 'Picker', 'Racks', 'Bins', 'SKU Lines', 'System Qty', 'Counted Qty', 'Short', 'Excess', 'Damage', 'Sold', 'Minutes'],
       d.pickers.map(r => [dd(r[0]), r[1], ...r.slice(2).map(nf)]));
   } else if (t === 'issues') {
     body.innerHTML = tableCard('issues', 'Short / Excess / Damage / Sold (latest count of each bin)',
-      ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Short', 'Excess', 'Damage', 'Sold', 'Value Diff (Unit)', 'Value Diff (MRP)', 'Remarks'],
-      d.issues.map(r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], ...r.slice(6, 12).map(nf), rs(r[12]), rs(r[13]), r[14] || '']));
+      ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Short', 'Excess', 'Excess Status', 'Damage', 'Sold', 'Value Diff (Unit)', 'Value Diff (MRP)', 'Remarks'],
+      d.issues.map(r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], ...r.slice(6, 10).map(nf), exLabel(r[15]), nf(r[10]), nf(r[11]), rs(r[12]), rs(r[13]), r[14] || '']),
+      { note: 'Value diff counts approved excess only.' });
   } else if (t === 'recount') {
     body.innerHTML = tableCard('recount', 'Recount needed: New SKU / Qty increased after the count', ['Found At', 'Rack', 'Bin', 'SKU Code', 'SKU Name', 'Qty at CC', 'Qty Now', 'Type', 'CC Date', 'CC By'],
       d.changes.map(r => [dt(r[0]), r[1], r[2], r[3], r[4], nf(r[5]), nf(r[6]), r[7], dd(r[8]), r[9] || '']),
@@ -267,6 +290,24 @@ function storeTab(t) {
     body.innerHTML = tableCard('hist', 'Closed months and rounds', ['Month', 'Round', 'CC %', 'Bins Complete', 'Total Bins', 'Bin Acc %', 'SKU Acc %', 'Qty Acc %', 'Short Qty', 'Excess Qty', 'Short Value (Unit)', 'Excess Value (Unit)', 'Closed At'],
       d.history.map(h => { const r = h.result; return [h.month, h.round, pc(r.cc_pct), nf(r.bins_complete), nf(r.total_bins), pc(r.bin_accuracy), pc(r.sku_accuracy), pc(r.qty_accuracy),
         nf(r.short_qty), nf(r.excess_qty), rs(r.unit.short_value), rs(r.unit.excess_value), dt(h.closed_at)]; }));
+  } else if (t === 'excess') {
+    const can = ACT_ROLES.includes(me.role);
+    const rows = d.excess.map(x => [dd(x[1]), x[3], x[4], x[5], x[6], x[7], x[16] ? nf(x[8]) : 'not in this bin', nf(x[11]), nf(x[10]), exLabel(x[12]),
+      x[12] === 'unverified' ? waitLabel(x[17]) : (x[13] || ''), x[12] === 'unverified' ? '' : dt(x[14]), x[15] || '']);
+    body.innerHTML = tableCard('excess', 'Excess (more than system, or item from another bin)',
+      ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Excess Scanned', 'Excess Now', 'Status', 'Waiting / Decided By', 'Decided At', 'Note'], rows,
+      { note: 'Unverified excess waits for a manager. After 24 h it shows to the City Manager, after 48 h to the Head. Approve = it counts as excess. Reject = the extra scans are removed. Correct = set the right qty.',
+        action: can ? i => d.excess[i][12] === 'unverified' ? exButtons(d.excess[i][0]) : '' : null });
+  } else if (t === 'moves') {
+    const can = ACT_ROLES.includes(me.role);
+    body.innerHTML = tableCard('moves', 'Move tasks: excess items to carry to their own bin',
+      ['Created', 'SKU Code', 'Barcode', 'SKU Name', 'Found In Bin', 'Move To Bin', 'Qty', 'Excess Status', 'Task', 'Done By', 'Done At'],
+      d.moves.map(m => [dt(m[1]), m[2], m[3], m[4], m[5], m[6] || '', nf(m[7]), exLabel(m[11]), m[8] === 'open' ? 'Open' : m[8] === 'done' ? 'Moved' : 'Cancelled', m[9] || '', dt(m[10])]),
+      { note: 'Made when a picker confirms an item that the stock file keeps in another bin.',
+        action: can ? i => d.moves[i][8] === 'open' ? `<button class="btn-pri btn-sm" style="width:auto" onclick="moveDone(${d.moves[i][0]},'done')">✔ Moved</button> <button class="btn-sec btn-sm" onclick="moveDone(${d.moves[i][0]},'cancelled')">Cancel</button>` : '' : null });
+  } else if (t === 'log') {
+    body.innerHTML = tableCard('log', 'Change log (who, when, what)', ['When', 'By', 'Action', 'What changed'],
+      d.log.map(l => [dt(l[0]), l[1] || '', actLabel(l[2]), logText(l[2], l[3])]));
   } else if (t === 'detail') {
     return openDetail(D.detail);
   } else if (t === 'upload') {
@@ -306,7 +347,7 @@ function detailData(name) {
   if (name === 'Bins Counted') return {
     title: 'Bins Counted (latest count of each bin)', qtyLabel: 'bins',
     head: ['Date', 'Picker', 'Bin', 'Rack', 'Status', 'SKU Lines', 'System Qty', 'Counted', 'Short', 'Excess', 'Damage', 'Sold', 'Saved At'],
-    items: d.counted.map(r => ({ date: r[0], qty: 1, id: r[12], bin: r[2],
+    items: d.counted.map(r => ({ date: r[0], qty: 1, id: r[12], bin: r[2], received: r[14],
       row: [dd(r[0]), r[1], r[2], r[3], r[11], nf(r[4]), nf(r[5]), nf(r[6]), nf(r[7]), nf(r[8]), nf(r[9]), nf(r[10]), dt(r[13])] })) };
   if (name === 'Bins Complete') return {
     title: 'Bins Complete (current status)', qtyLabel: 'bins',
@@ -346,24 +387,28 @@ function openDetail(name) {
 function drawDetail() {
   const x = detailData(D.detail), f = $('xFrom').value, t = $('xTo').value;
   const list = x.items.filter(i => (!f || (i.date && i.date >= f)) && (!t || (i.date && i.date <= t)));
-  const canDel = D.detail === 'Bins Counted' && DELETE_ROLES.includes(me.role);
+  const canUndo = D.detail === 'Bins Counted' && ACT_ROLES.includes(me.role);
   $('xInfo').textContent = `${list.length} rows · total ${x.qtyLabel}: ${nf(list.reduce((a, i) => a + i.qty, 0))}` +
     (f || t ? ` · ${f ? dd(f) : '…'} to ${t ? dd(t) : '…'}` : ' · all dates of this round') +
-    (canDel ? ' · 🗑 Delete removes a WRONG count so the bin can be counted again.' : '');
+    (canUndo ? ' · ↩ Undo takes back a WRONG count (it stays in history). ' + (me.role === 'store_manager' ? 'Store Manager: same day only.' : '') : '');
   $('xTable').innerHTML = tableCard('detail', x.title, x.head, list.map(i => i.row),
-    canDel ? { action: i => `<button class="btn-red btn-sm" onclick="delCount('${list[i].id}', '${esc(list[i].bin)}')">🗑 Delete</button>` } : {});
+    canUndo ? { action: i => me.role !== 'store_manager' || isToday(list[i].received)
+      ? `<button class="btn-red btn-sm" onclick="undoCount('${list[i].id}', '${esc(list[i].bin)}')">↩ Undo</button>`
+      : '<span class="muted" title="A Store Manager can undo only on the same day">City Mgr / Head</span>' } : {});
   drawT('detail', '');
 }
 
 /* =====================================================================
    CLEAR DATA
    ===================================================================== */
-async function delCount(id, bin) {
-  if (!confirm(`Delete the count of bin ${bin}?\n\nUse this only for a WRONG entry.\nThe bin goes back to its earlier count (or to Pending) and a picker can count it again.\nThe delete is saved in the log.`)) return;
-  const { error } = await sb.rpc('delete_count', { p_session: id });
-  if (error) return showMsg('❌ Not deleted: ' + error.message, 'err');
+async function undoCount(id, bin) {
+  const why = prompt(`UNDO the count of bin ${bin}?\n\nUse this only for a WRONG count. It stays in history (marked as undone).\nThe bin goes back to its earlier count (or to Pending) and a picker can count it again.\n\nWrite the reason:`);
+  if (why == null) return;
+  if (!why.trim()) return showMsg('Write a reason for the undo. Nothing was changed.', 'warn');
+  const { error } = await sb.rpc('undo_count', { p_session: id, p_reason: why.trim() });
+  if (error) return showMsg('❌ Not undone: ' + error.message, 'err');
   await dashReload();
-  showMsg(`✅ Count of bin ${bin} deleted. The picker can count it again (press ⟳ Update list in the app).`, 'ok');
+  showMsg(`✅ Count of bin ${bin} undone. The picker can count it again (press ⟳ Update list in the app).`, 'ok');
 }
 async function clearStore() {
   const st = D.one.store;
@@ -386,4 +431,195 @@ async function clearAll() {
   if (error) return showMsg('❌ Not cleared: ' + error.message, 'err');
   await dashReload();
   showMsg(`✅ ${data.stores} stores cleared · ${data.counts_deleted} counts deleted.${data.stock_kept ? ' Stock files kept.' : ' Stock files deleted, upload new ones.'}`, 'ok');
+}
+
+/* =====================================================================
+   EXCESS APPROVAL (store tab + "⚠ Excess approvals" view with 24 h / 48 h escalation)
+   ===================================================================== */
+function exLabel(st) { return st === 'unverified' ? '🔴 Unverified' : st === 'approved' ? '✅ Approved' : st === 'rejected' ? '✖ Rejected' : ''; }
+function waitLabel(h) { h = Number(h) || 0; return (h >= 48 ? '🔴 ' : h >= 24 ? '🟠 ' : '') + (h < 1 ? 'under 1 h' : h + ' h') + (h >= 48 ? ' · Head' : h >= 24 ? ' · City Mgr' : ''); }
+function exButtons(line) {
+  return `<button class="btn-pri btn-sm" style="width:auto" onclick="decideExcess(${line},'approve')">✔ Approve</button>
+    <button class="btn-sec btn-sm" onclick="decideExcess(${line},'correct')">✎ Correct</button>
+    <button class="btn-red btn-sm" onclick="decideExcess(${line},'reject')">✖ Reject</button>`;
+}
+async function decideExcess(line, action) {
+  let qty = null, note = null;
+  if (action === 'approve' && !confirm('Approve this excess?\n\nIt will count as excess in the reports.')) return;
+  if (action === 'reject') {
+    note = prompt('Reject this excess?\n\nThe extra scans are removed from the count (kept in history).\n\nNote (optional):', '');
+    if (note == null) return;
+  }
+  if (action === 'correct') {
+    const q = prompt('Correct excess qty (0, 1, 2 …).\n0 = no excess (same as Reject).');
+    if (q == null) return;
+    if (!/^\d+$/.test(q.trim())) return showMsg('Enter a whole number for the qty. Nothing was changed.', 'warn');
+    note = prompt('Why is the qty corrected? (needed)');
+    if (note == null) return;
+    if (!note.trim()) return showMsg('A note is needed to correct the qty. Nothing was changed.', 'warn');
+    qty = Number(q.trim());
+  }
+  const { data, error } = await sb.rpc('decide_excess', { p_line: line, p_action: action, p_qty: qty, p_note: note });
+  if (error) return showMsg('❌ Not saved: ' + error.message, 'err');
+  await dashReload();
+  loadExcessBadge();
+  showMsg(`✅ Excess ${data.status} (bin ${data.bin}, excess ${data.excess}).`, 'ok');
+}
+async function moveDone(id, status) {
+  if (!confirm(status === 'done' ? 'Mark this item as moved to its own bin?' : 'Cancel this move task?')) return;
+  const { error } = await sb.rpc('move_done', { p_task: id, p_status: status });
+  if (error) return showMsg('❌ Not saved: ' + error.message, 'err');
+  await dashReload();
+  showMsg(status === 'done' ? '✅ Marked as moved.' : '✅ Move task cancelled.', 'ok');
+}
+// what this person must look at: Store Manager all, City Manager 24 h+, Head 48 h+
+function myExcess(q, all) { const h = ESCALATE[me.role] || 0; return (q || []).filter(x => all || Number(x[13]) >= h); }
+function badge(q) {
+  const n = myExcess(q).length, b = $('exBtn');
+  if (!b) return;
+  b.textContent = `⚠ Excess approvals${n ? ' (' + n + ')' : ''}`;
+  b.className = n ? 'btn-red' : 'btn-sec';
+}
+async function loadExcessBadge() { const { data } = await sb.rpc('excess_queue'); if (data) badge(data); }
+function renderExcessView() {
+  Object.keys(T).forEach(k => delete T[k]);
+  hideUpload();
+  const all = !!D.exAll, list = myExcess(D.queue, all), h = ESCALATE[me.role] || 0;
+  $('dashBody').innerHTML = `<div class="card"><div class="bar"><b style="font-size:17px">⚠ Excess approvals</b>
+      <button class="btn-sec" onclick="D.exAll=false;${stores.length > 1 ? "pickStore('')" : `pickStore('${stores[0] ? stores[0].id : ''}')`}">← Back</button></div>
+      <p class="muted" style="margin:4px 0">${h ? `You see excess that is waiting <b>${h} hours or more</b> (escalated to you).` : 'You see all waiting excess of your store(s).'}
+      Waiting in total: ${(D.queue || []).length}.</p>
+      ${h ? `<label style="display:flex;gap:8px;align-items:center;font-weight:500"><input type="checkbox" style="width:auto" ${all ? 'checked' : ''} onchange="D.exAll=this.checked;renderExcessView()"> Show all waiting excess</label>` : ''}
+    </div>` +
+    tableCard('exq', `Waiting excess (${list.length})`, ['Store', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Excess', 'Picker', 'Saved At', 'Waiting'],
+      list.map(x => [x[2], x[4], x[5], x[6], x[7], x[14] ? nf(x[8]) : 'not in this bin', nf(x[9]), nf(x[10]), x[11], dt(x[12]), waitLabel(x[13])]),
+      { action: ACT_ROLES.includes(me.role) ? i => exButtons(list[i][0]) : null, note: 'Approve = counts as excess. Reject = the extra scans are removed. Correct = set the right qty (note needed).' });
+  drawAllT();
+}
+
+/* =====================================================================
+   USERS & STORES (Head, City Manager, Store Manager)
+   ===================================================================== */
+const RL = { picker: 'Picker', store_manager: 'Store Manager', city_manager: 'City Manager', head: 'Head', store_head: 'Store Manager' };
+const storeCode = id => { const s = (D.adm.stores || []).find(x => x.id === id); return s ? s.code : '#' + id; };
+function renderAdmin() {
+  Object.keys(T).forEach(k => delete T[k]);
+  hideUpload();
+  const a = D.adm, m = a.me;
+  const users = a.users.filter(u => u.id !== m.id || true);
+  $('dashBody').innerHTML = `<div class="card"><div class="bar"><b style="font-size:17px">👥 Users &amp; Stores</b>
+      <button class="btn-sec" onclick="${stores.length > 1 ? "pickStore('')" : `pickStore('${stores[0] ? stores[0].id : ''}')`}">← Back</button></div>
+      <p class="muted" style="margin:4px 0">You are <b>${RL[m.role]}</b>. ${m.role === 'head' ? 'You can manage all stores and all people.' : m.role === 'city_manager' ? 'You can manage your stores, their Store Managers and pickers.' : 'You can manage the pickers of your store.'}
+      Nothing is deleted: people and stores are deactivated, so history stays. PINs are stored hashed: nobody can read them back.</p>
+      <div class="row" style="flex-wrap:wrap">
+        ${m.add_roles.length ? '<button class="btn-pri" style="width:auto" onclick="userForm()">+ Add user</button>' : ''}
+        ${m.can_add_store ? '<button class="btn-sec" onclick="storeForm()">+ Add store</button>' : ''}
+      </div></div>
+    <div id="admForm"></div>` +
+    tableCard('users', `People (${users.length})`, ['Name', 'User ID', 'Role', 'Stores', 'Status', 'Created'],
+      users.map(u => [u.name, u.login, RL[u.role] || u.role, (u.stores || []).map(storeCode).join(', ') || (u.role === 'head' ? 'All' : ''), u.active ? 'Active' : 'Deactivated', dt(u.created_at)]),
+      { action: i => users[i].id === m.id || users[i].role === 'head' ? '<span class="muted">—</span>'
+          : `<button class="btn-sec btn-sm" onclick="userForm('${users[i].id}')">✎ Edit</button> <button class="btn-sec btn-sm" onclick="setPin('${users[i].id}')">🔑 PIN</button>` }) +
+    tableCard('stores', `Stores (${a.stores.length})`, ['Code', 'Name', 'Bin Code', 'Status'],
+      a.stores.map(s => [s.code, s.name, (s.bin_prefixes || []).join(', ') || '(none)', s.active ? 'Active' : 'Deactivated']),
+      { action: m.can_edit_store ? i => `<button class="btn-sec btn-sm" onclick="storeForm(${a.stores[i].id})">✎ Edit</button>` : null }) +
+    tableCard('alog', 'Change log (who, when, what)', ['When', 'By', 'Action', 'Store', 'What changed'],
+      (D.admLog || []).map(l => [dt(l[0]), l[1] || '', actLabel(l[2]), l[3] || '', logText(l[2], l[4])]));
+  drawAllT();
+}
+function randomPin() { return String(Math.floor(100000 + Math.random() * 900000)); }
+function userForm(id) {
+  const a = D.adm, u = id ? a.users.find(x => x.id === id) : null;
+  const roles = a.me.add_roles.slice();
+  if (u && !roles.includes(u.role)) roles.push(u.role);
+  const active = a.stores.filter(s => s.active || (u && (u.stores || []).includes(s.id)));
+  $('admForm').innerHTML = `<div class="card" style="border:2px solid #2563eb">
+    <b style="font-size:16px">${u ? '✎ Edit ' + esc(u.name) : '+ Add user'}</b>
+    <div class="dtop" style="margin-top:8px">
+      <div style="flex:1"><label>Name</label><input id="fName" value="${esc(u ? u.name : '')}" placeholder="Full name"></div>
+      <div style="flex:1"><label>User ID ${u ? '' : '(login)'}</label><input id="fLogin" value="${esc(u ? u.login : '')}" ${u ? 'disabled' : ''} placeholder="e.g. chunni.vsk" autocapitalize="none"></div>
+      <div style="flex:1"><label>Role</label><select id="fRole" onchange="drawStorePick()">${roles.map(r => `<option value="${r}"${u && u.role === r ? ' selected' : ''}>${RL[r]}</option>`).join('')}</select></div>
+      ${u ? `<div><label>Status</label><select id="fActive"><option value="1"${u.active ? ' selected' : ''}>Active</option><option value="0"${u.active ? '' : ' selected'}>Deactivated</option></select></div>`
+          : `<div><label>PIN (6–12 digits)</label><div class="row"><input id="fPin" inputmode="numeric" value="${randomPin()}" style="width:130px"><button class="btn-sec" type="button" onclick="$('fPin').value=randomPin()">🎲</button></div></div>`}
+    </div>
+    <label>Store(s)</label><div id="fStores" style="max-height:220px;overflow:auto;border:1px solid #e5e7eb;border-radius:8px;padding:8px"></div>
+    <div class="row" style="margin-top:12px"><button class="btn-pri" style="width:auto" onclick="saveUser(${u ? `'${u.id}'` : 'null'})">💾 Save</button>
+      <button class="btn-sec" onclick="$('admForm').innerHTML=''">Cancel</button></div></div>`;
+  D.formStores = active; D.formSel = u ? (u.stores || []).slice() : (active.length === 1 ? [active[0].id] : []);
+  drawStorePick();
+  $('admForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function drawStorePick() {
+  const one = $('fRole').value === 'picker';
+  $('fStores').innerHTML = D.formStores.map(s => `<label style="display:flex;gap:8px;align-items:center;font-weight:500;margin:4px 0">
+    <input type="${one ? 'radio' : 'checkbox'}" name="fst" value="${s.id}" style="width:auto" ${D.formSel.includes(s.id) ? 'checked' : ''}> ${esc(s.code)} – ${esc(s.name)}${s.active ? '' : ' (deactivated)'}</label>`).join('') || '<span class="muted">No store.</span>';
+}
+async function saveUser(id) {
+  const sel = [...document.querySelectorAll('#fStores input:checked')].map(x => Number(x.value));
+  const role = $('fRole').value, name = $('fName').value.trim();
+  let r;
+  if (id) r = await sb.rpc('admin_save_user', { p_id: id, p_name: name, p_role: role, p_stores: sel, p_active: $('fActive').value === '1' });
+  else r = await sb.rpc('admin_create_user', { p_login: $('fLogin').value.trim().toLowerCase(), p_name: name, p_role: role, p_stores: sel, p_pin: $('fPin').value.trim() });
+  if (r.error) return showMsg('❌ Not saved: ' + r.error.message, 'err');
+  const pin = id ? '' : $('fPin').value.trim(), login = id ? '' : r.data.login;
+  await dashReload();
+  showMsg(id ? '✅ Saved.' : `✅ Login made.\nUser ID: ${login}\nPIN: ${pin}\n\nGive these to the person now. The PIN cannot be shown again (it is stored hashed).`, 'ok');
+}
+async function setPin(id) {
+  const u = D.adm.users.find(x => x.id === id), suggest = randomPin();
+  const pin = prompt(`New PIN for ${u.name} (${u.login}).\n6 to 12 digits:`, suggest);
+  if (pin == null) return;
+  const { error } = await sb.rpc('admin_set_pin', { p_id: id, p_pin: pin.trim() });
+  if (error) return showMsg('❌ PIN not changed: ' + error.message, 'err');
+  await dashReload();
+  showMsg(`✅ New PIN for ${u.login}: ${pin.trim()}\nGive it to the person now. It cannot be shown again.`, 'ok');
+}
+function storeForm(id) {
+  const a = D.adm, s = id ? a.stores.find(x => x.id === id) : null, head = a.me.role === 'head';
+  $('admForm').innerHTML = `<div class="card" style="border:2px solid #2563eb">
+    <b style="font-size:16px">${s ? '✎ Edit store ' + esc(s.code) : '+ Add store'}</b>
+    <div class="dtop" style="margin-top:8px">
+      <div style="flex:1"><label>Store code</label><input id="sCode" value="${esc(s ? s.code : '')}" ${head ? '' : 'disabled'} placeholder="QK DEL DSVK"></div>
+      <div style="flex:2"><label>Store name</label><input id="sName" value="${esc(s ? s.name : '')}" placeholder="Nykaa Now Vasant Kunj"></div>
+      <div style="flex:1"><label>Bin code (comma for more)</label><input id="sPre" value="${esc(s ? (s.bin_prefixes || []).join(', ') : '')}" placeholder="VSK"></div>
+      ${head ? `<div><label>Status</label><select id="sActive"><option value="1"${!s || s.active ? ' selected' : ''}>Active</option><option value="0"${s && !s.active ? ' selected' : ''}>Deactivated</option></select></div>` : ''}
+    </div>
+    <p class="muted">Only bins that start with the bin code are counted (example: VSK counts VSK-A-R1-L1-B1).</p>
+    <div class="row"><button class="btn-pri" style="width:auto" onclick="saveStore(${s ? s.id : 'null'})">💾 Save</button>
+      <button class="btn-sec" onclick="$('admForm').innerHTML=''">Cancel</button></div></div>`;
+  $('admForm').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+async function saveStore(id) {
+  const s = id ? D.adm.stores.find(x => x.id === id) : null;
+  const act = $('sActive') ? $('sActive').value === '1' : (s ? s.active : true);
+  if (s && s.active && !act && !confirm(`Deactivate ${s.code}?\n\nIt disappears from dashboards and its pickers cannot count. History stays. You can activate it again later.`)) return;
+  const { error } = await sb.rpc('admin_save_store', { p_id: id, p_code: $('sCode').value.trim(), p_name: $('sName').value.trim(),
+    p_prefixes: $('sPre').value.split(',').map(x => x.trim()).filter(Boolean), p_active: act });
+  if (error) return showMsg('❌ Not saved: ' + error.message, 'err');
+  const { data: st } = await sb.from('stores').select('id,code,name,bin_prefixes').order('code');
+  if (st) { stores = st; findStore($('dFind') ? $('dFind').value : ''); }
+  await dashReload();
+  showMsg('✅ Store saved.', 'ok');
+}
+
+/* ---------- Change log text ---------- */
+const ACTS = { user_create: 'User added', user_update: 'User changed', user_deactivate: 'User deactivated', user_activate: 'User activated', user_pin: 'PIN changed',
+  store_create: 'Store added', store_update: 'Store changed', store_deactivate: 'Store deactivated', store_activate: 'Store activated',
+  excess_approve: 'Excess approved', excess_reject: 'Excess rejected', excess_correct: 'Excess corrected', move_done: 'Item moved', move_cancelled: 'Move cancelled',
+  undo_count: 'Count undone', clear_store_data: 'Store data cleared', delete_count: 'Count deleted (old)' };
+function actLabel(a) { return ACTS[a] || a; }
+function logText(a, d) {
+  d = d || {};
+  const diff = (b, f) => Object.keys(f || {}).filter(k => JSON.stringify((b || {})[k]) !== JSON.stringify(f[k])).map(k => `${k}: ${fmtv(b[k])} → ${fmtv(f[k])}`).join(' · ');
+  const fmtv = v => Array.isArray(v) ? v.join(', ') : v === true ? 'yes' : v === false ? 'no' : v == null || v === '' ? '–' : String(v);
+  if (a === 'user_create') return `${d.login} (${d.name}) as ${RL[d.role] || d.role} · ${d.stores || ''}`;
+  if (/^user_(update|activate|deactivate)$/.test(a)) return `${d.login}: ${diff(d.before, d.after) || 'no change'}`;
+  if (a === 'user_pin') return `New PIN for ${d.login} (${d.name})`;
+  if (a === 'store_create') return `${d.code} – ${d.name} · bin code ${fmtv(d.bin_code)}`;
+  if (/^store_/.test(a)) return `${(d.before || {}).code}: ${diff(d.before, d.after) || 'no change'}`;
+  if (/^excess_/.test(a)) return `Bin ${d.bin} · ${d.sku} ${d.name || ''}: excess ${d.excess_before} → ${d.excess_after}${d.note ? ' · ' + d.note : ''}`;
+  if (/^move_/.test(a)) return `${d.sku} ${d.name || ''} · ${d.qty} from ${d.from_bin} to ${d.to_bins || '?'}`;
+  if (a === 'undo_count') return `Bin ${d.bin} (counted ${dd(d.count_date)} by ${d.picker}, ${d.skus} SKUs) · reason: ${d.reason}`;
+  if (a === 'clear_store_data') return `${d.store}: ${d.counts} counts deleted${d.keep_stock ? ', stock file kept' : ', stock file deleted'}`;
+  return JSON.stringify(d);
 }

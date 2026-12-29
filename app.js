@@ -3,10 +3,10 @@
    Picker : login → bin → blind count → saved on the phone → sent to Supabase (works offline)
    Manager: upload stock file (dashboard comes in the next step)
    ===================================================================== */
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const XLSX_URL  = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const ZXING_URL = 'https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js';
-const NUM_FIELDS = ['counted', 'damage', 'sold'];
+const DRAFT_V = 3;                     // drafts of older app versions are not used
 
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -44,7 +44,7 @@ let me = null;              // { id, name, login, role, store_id, store_code, st
 let data = null;            // picker_download() + at
 let bins = {};              // bin -> { bin, rack, status, newS, up, by, date }
 let binOrder = [];
-let skus = {};              // bin -> [{ code, barcode, name, tag }]
+let skus = {};              // bin -> [{ code, barcode, name, tag, sys }]
 let items = new Map();      // code / barcode (lower) -> { code, barcode, name }
 let queue = [], failed = [], done = {}, drafts = {}, sent = [];
 let cur = null;             // the open bin
@@ -92,7 +92,7 @@ function loadScript(src) {
     document.head.appendChild(s);
   });
 }
-const ROLE = { picker: 'Picker', store_head: 'Store Head', store_manager: 'Store Manager', city_manager: 'City Manager', head: 'Head' };
+const ROLE = { picker: 'Picker', store_head: 'Store Manager', store_manager: 'Store Manager', city_manager: 'City Manager', head: 'Head' };
 
 /* =====================================================================
    START + LOGIN
@@ -175,7 +175,7 @@ function useData(d) {
   data = d; bins = {}; skus = {}; items = new Map(); infoIndex = null;
   d.bins.forEach(b => { bins[b[0]] = { bin: b[0], rack: b[1], status: b[2], newS: b[3], up: b[4], by: b[5], date: b[6] }; });
   binOrder = Object.keys(bins).sort(sortN);
-  d.skus.forEach(s => (skus[s[0]] = skus[s[0]] || []).push({ code: s[1], barcode: s[2], name: s[3], tag: s[4] }));
+  d.skus.forEach(s => (skus[s[0]] = skus[s[0]] || []).push({ code: s[1], barcode: s[2], name: s[3], tag: s[4], sys: Number(s[5]) || 0 }));
   d.items.forEach(i => {
     const it = { code: i[0], barcode: i[1], name: i[2] };
     [i[0], i[1]].forEach(x => {
@@ -250,20 +250,29 @@ function binEnter(text) {
 }
 
 /* ---------- Open a bin ---------- */
-const blank = s => Object.assign({}, s, { counted: '', damage: '', sold: '', remarks: '' });
-const touched = i => i.counted !== '' || i.damage !== '' || i.sold !== '' || !!i.remarks;
+// One card per SKU. good / damage come ONLY from scans. short / sold are typed (Not Available reasons).
+const blank = s => Object.assign({}, s, { good: 0, damage: 0, short: 0, sold: 0, remarks: '', open: false, excessOk: false });
+const total = i => i.good + i.damage + i.short + i.sold;
+const pendingOf = i => i.extra ? 0 : Math.max(i.sys - total(i), 0);
+const excessOf = i => i.extra ? i.good + i.damage : Math.max(i.good + i.damage - (i.sys - i.sold), 0);
+const touched = i => i.good || i.damage || i.short || i.sold || !!i.remarks;
 
 function openBin(b, silent) {
-  if (cur && cur.bin !== b && cur.items.some(touched)) setStatus('', true);   // old bin stays saved as a draft
+  hideExcess();
   const base = (skus[b] || []).map(blank), d = drafts[b];
-  if (d) {
+  if (d && d.v === DRAFT_V) {
     cur = JSON.parse(JSON.stringify(d));
-    const have = new Set(cur.items.map(keyOf)), tags = new Map(base.map(s => [keyOf(s), s.tag]));
-    cur.items.forEach(i => { if (!i.extra) { if (tags.has(keyOf(i))) i.tag = tags.get(keyOf(i)); else { i.extra = true; i.tag = ''; } } });
+    const have = new Set(cur.items.map(keyOf)), now = new Map(base.map(s => [keyOf(s), s]));
+    cur.items.forEach(i => {
+      const n = now.get(keyOf(i));
+      if (!i.extra && n) { i.tag = n.tag; i.sys = n.sys; }                    // the system qty may have changed
+      else if (!i.extra) { i.extra = true; i.tag = ''; i.sys = 0; i.short = 0; i.sold = 0; i.excessOk = true; }
+    });
     base.forEach(s => { if (!have.has(keyOf(s))) cur.items.push(s); });   // SKUs that came after the draft
   } else {
-    cur = { bin: b, id: uuid(), openedAt: Date.now(), items: base };
+    cur = { v: DRAFT_V, bin: b, id: uuid(), openedAt: Date.now(), mode: 'good', items: base };
   }
+  cur.mode = 'good';
   hit = -1;
   $('binSearch').value = ''; $('binStatus').textContent = '';
   $('countCard').classList.remove('hide');
@@ -273,7 +282,8 @@ function openBin(b, silent) {
     st === 'recount' ? `⚠️ Recount needed: ${[info.newS ? info.newS + ' new SKU' : '', info.up ? info.up + ' qty changed' : ''].filter(Boolean).join(', ')}. Count EVERY SKU again.`
     : st === 'done' ? `ℹ️ Already counted${info.by ? ' by ' + info.by : ''}${info.date ? ' on ' + info.date : ''}${done[b] ? ' on this phone' : ''}. Count again only if needed.` : '';
   setStatus('', true);
-  renderBins(); render();
+  $('pendBox').className = 'msg';
+  drawMode(); renderBins(); render();
   if (!silent) beep(true);
   $('countCard').scrollIntoView({ behavior: 'smooth', block: 'start' });
   focusScan();
@@ -282,7 +292,7 @@ function closeBin() {
   if (!cur) return;
   saveDraft();
   if (cur.items.some(touched)) showMsg(`Bin ${cur.bin} is NOT submitted. Your counts are kept on this phone (✎ in the list).`, 'warn');
-  cur = null; hit = -1;
+  cur = null; hit = -1; hideExcess();
   $('countCard').classList.add('hide');
   renderBins();
   $('binSearch').focus();
@@ -294,6 +304,16 @@ function saveDraft() {
   save('drafts');
 }
 
+/* ---------- Good / Damage scan mode ---------- */
+function setMode(m) { if (!cur) return; cur.mode = m; drawMode(); focusScan(); }
+function drawMode() {
+  const dmg = cur && cur.mode === 'damage';
+  $('mGood').className = dmg ? 'btn-sec' : 'btn-pri';
+  $('mDmg').className = dmg ? 'btn-red' : 'btn-sec';
+  $('modeNote').textContent = dmg ? '⚠️ DAMAGE MODE: every scan is counted as Damage / Non-saleable. Press ✅ Good when done.' : '';
+  $('scan').style.borderColor = dmg ? '#dc2626' : '';
+}
+
 /* ---------- Scanning inside a bin ---------- */
 function matchItem(t) {
   let i = cur.items.findIndex(it => norm(it.barcode) === t || norm(it.code) === t);
@@ -302,7 +322,8 @@ function matchItem(t) {
 }
 function itemEnter(text) {
   const t = norm(text);
-  if (!t || !cur) return;
+  if (!t || !cur || exPending) return;
+  const field = cur.mode === 'damage' ? 'damage' : 'good';
   let i = matchItem(t);
   if (i < 0) {
     const asBin = findBin(text, true);                       // a bin label was scanned
@@ -312,77 +333,109 @@ function itemEnter(text) {
       return;
     }
     const it = items.get(t) || items.get('0:' + strip0(t));
-    beep(false);
-    if (it) {
-      if (!confirm(`NOT IN THIS BIN as per system:\n\n${it.name}\n\nAdd it as an EXTRA item found in this bin?`)) { setStatus('Not added.', false); return focusScan(); }
-      cur.items.unshift(Object.assign(blank(it), { tag: '', extra: true }));
-    } else {
-      if (!confirm(`Barcode ${String(text).trim()} is not in the stock file.\n\nAdd it as an UNKNOWN item found in this bin?`)) { setStatus('Not added.', false); return focusScan(); }
-      cur.items.unshift(Object.assign(blank({ code: '', barcode: String(text).trim(), name: 'Unknown item' }), { tag: '', extra: true }));
-    }
-    i = 0;
-  } else beep(true);
+    return askExcess(it
+      ? { kind: 'other', item: it, field, text: `<b>${esc(it.name)}</b><br>Code ${esc(it.code)} · Barcode ${esc(it.barcode)}<br><br>This item is <b>NOT in bin ${esc(cur.bin)}</b> as per system.` }
+      : { kind: 'unknown', item: { code: '', barcode: String(text).trim(), name: 'Unknown item' }, field, text: `Barcode <b>${esc(String(text).trim())}</b> is <b>not in the stock file</b>.` });
+  }
   const it = cur.items[i];
-  if ($('plusOne').checked) it.counted = String(num(it.counted) + 1);
+  if (it.extra || total(it) < it.sys) { it[field]++; return scanned(i, field); }
+  if (it.short > 0) { it.short--; it[field]++; scanned(i, field); return setStatus(`✅ <b>${esc(it.name)}</b>: 1 short piece was found. Short is now ${it.short}.`, true); }
+  if (it.excessOk) { it[field]++; return scanned(i, field, true); }
+  askExcess({ kind: 'more', i, field, text: `<b>${esc(it.name)}</b><br>System qty is <b>${it.sys}</b>, you already have <b>${total(it)}</b>.<br><br>This scan is <b>MORE than the system qty</b>.` });
+}
+function scanned(i, field, excess) {
+  const it = cur.items[i];
   hit = i; render(); saveDraft();
-  setStatus(`✅ <b>${esc(it.name)}</b> → ${it.counted === '' ? 'type the qty' : 'qty ' + esc(it.counted)}`, true);
+  if (excess) beep(false); else beep(true);
+  setStatus(`${field === 'damage' ? '⚠️ Damage' : '✅'} <b>${esc(it.name)}</b> → ${it.extra || excess ? 'EXCESS ' + excessOf(it) : 'pending ' + pendingOf(it)}`, !excess);
   const el = $('sku' + i); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-  if (!$('plusOne').checked) { const q = $('q' + i); if (q) q.focus(); } else focusScan();
+  focusScan();
+}
+
+/* ---------- Excess popup: red, beep, vibrate. Confirm excess or remove the scan ---------- */
+let exPending = null;
+function askExcess(x) {
+  exPending = x;
+  $('exText').innerHTML = x.text + `<br><br>Check it again. Is it really here?`;
+  $('exBox').classList.remove('hide');
+  $('scan').blur();
+  try { actx = actx || new (window.AudioContext || window.webkitAudioContext)(); [0, .35, .7].forEach(d => { const o = actx.createOscillator(), g = actx.createGain(); o.frequency.value = 260; g.gain.value = .12; o.connect(g); g.connect(actx.destination); o.start(actx.currentTime + d); o.stop(actx.currentTime + d + .25); }); } catch (e) {}
+  if (navigator.vibrate) navigator.vibrate([300, 120, 300, 120, 300]);
+}
+function hideExcess() { exPending = null; $('exBox').classList.add('hide'); }
+function exDecide(yes) {
+  const x = exPending;
+  hideExcess();
+  if (!x || !cur) return;
+  if (!yes) { setStatus('Scan removed. Nothing was added.', true); beep(true); return focusScan(); }
+  if (x.kind === 'more') { const it = cur.items[x.i]; it.excessOk = true; it[x.field]++; return scanned(x.i, x.field, true); }
+  cur.items.unshift(Object.assign(blank(x.item), { tag: '', extra: true, excessOk: true, sys: 0, [x.field]: 1 }));
+  scanned(0, x.field, true);
 }
 
 /* ---------- SKU cards ---------- */
-function cardClass(it) { return it.extra ? 'extra' : it.counted !== '' ? 'done' : ''; }
+function cardClass(it) { return it.extra || excessOf(it) > 0 ? 'extra' : pendingOf(it) === 0 ? 'done' : ''; }
 function render() {
   if (!cur) return;
-  $('skuList').innerHTML = cur.items.map((it, i) => `
+  $('skuList').innerHTML = cur.items.map((it, i) => {
+    const pend = pendingOf(it), ex = excessOf(it);
+    return `
   <div class="sku ${cardClass(it)} ${i === hit ? 'hit' : ''} ${it.open ? 'open' : ''}" id="sku${i}">
-    ${it.extra ? '<span class="tag extra">EXTRA – found here, not in system for this bin</span>' : ''}${it.tag === 'new' ? '<span class="tag new">🆕 NEW SKU</span>' : ''}${it.tag === 'up' ? '<span class="tag up">🔼 QTY CHANGED</span>' : ''}${num(it.damage) ? '<span class="tag dmg">Damage ' + esc(it.damage) + '</span>' : ''}${num(it.sold) ? '<span class="tag sold">Sold ' + esc(it.sold) + '</span>' : ''}
+    ${it.extra ? '<span class="tag extra">EXCESS – not in system for this bin</span>' : ex > 0 ? `<span class="tag extra">EXCESS +${ex}</span>` : ''}${it.tag === 'new' ? '<span class="tag new">🆕 NEW SKU</span>' : ''}${it.tag === 'up' ? '<span class="tag up">🔼 QTY CHANGED</span>' : ''}${it.damage ? '<span class="tag dmg">Damage ' + it.damage + '</span>' : ''}${it.short ? '<span class="tag dmg">Short ' + it.short + '</span>' : ''}${it.sold ? '<span class="tag sold">Sold ' + it.sold + '</span>' : ''}
     <div class="nm">${esc(it.name)}</div>
     <div class="meta">Code: ${esc(it.code || '–')} &nbsp;|&nbsp; Barcode: ${esc(it.barcode || '–')}</div>
+    <div class="qgrid">
+      <div><span>System</span><b>${it.extra ? 0 : it.sys}</b></div>
+      <div><span>Scanned</span><b>${it.good}</b></div>
+      <div class="${pend ? 'pend' : 'ok'}"><span>${it.extra ? 'Excess' : 'Pending'}</span><b>${it.extra ? ex : pend}</b></div>
+    </div>
     <div class="qtyrow">
-      <button type="button" onclick="stepQty(${i},-1)">−</button>
-      <input type="number" inputmode="numeric" min="0" step="1" placeholder="Qty" id="q${i}" value="${esc(it.counted)}"
-             oninput="setField(${i},'counted',this)" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}">
-      <button type="button" onclick="stepQty(${i},1)">+</button>
-      <button type="button" class="btn-sec" style="width:auto;font-size:14px;padding:10px" onclick="toggleMore(${i})">${it.damage || it.sold || it.remarks ? '⚑ More' : 'More'}</button>
+      <button type="button" class="btn-sec" style="width:auto;font-size:14px;padding:10px" onclick="unscan(${i},'good')" ${it.good ? '' : 'disabled'}>− Remove 1 scan</button>
+      ${it.extra ? '' : `<button type="button" class="${it.short || it.sold || it.damage ? 'btn-red' : 'btn-sec'}" style="width:auto;font-size:14px;padding:10px;margin-left:auto" onclick="toggleMore(${i})">${it.open ? '▲' : '▼'} Not Available</button>`}
     </div>
     <div class="more">
-      <div><label>Damage qty (part of counted)</label><input type="number" inputmode="numeric" min="0" placeholder="Damage qty" value="${esc(it.damage)}" oninput="setField(${i},'damage',this)" onchange="render()"></div>
-      <div><label>Sold qty (already left the bin)</label><input type="number" inputmode="numeric" min="0" placeholder="Sold qty" value="${esc(it.sold)}" oninput="setField(${i},'sold',this)" onchange="render()"></div>
-      <div class="rm"><label>Remarks</label><input placeholder="Remarks" value="${esc(it.remarks)}" oninput="setField(${i},'remarks',this)"></div>
+      ${it.extra ? '' : `
+      <div><label>Short qty (not found)</label><input type="text" inputmode="numeric" autocomplete="off" value="${it.short || ''}" placeholder="0" oninput="setReason(${i},'short',this)" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}"></div>
+      <div><label>Sold qty (already sold)</label><input type="text" inputmode="numeric" autocomplete="off" value="${it.sold || ''}" placeholder="0" oninput="setReason(${i},'sold',this)" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}"></div>
+      <div class="rm"><label>Damage / Non-saleable: SCAN each piece</label>
+        <div class="row"><button type="button" class="btn-red" style="flex:1" onclick="setMode('damage')">⚠ Scan damaged pieces</button>
+        <span style="font-weight:700;padding:0 8px">${it.damage}</span>
+        <button type="button" class="btn-sec" onclick="unscan(${i},'damage')" ${it.damage ? '' : 'disabled'}>− 1</button></div></div>`}
+      <div class="rm"><label>Remarks</label><input value="${esc(it.remarks)}" placeholder="Remarks" oninput="cur.items[${i}].remarks=this.value;saveDraft()"></div>
     </div>
-  </div>`).join('') || '<p class="muted">The system has no SKU in this bin. Scan what you find here.</p>';
+  </div>`; }).join('') || '<p class="muted">The system has no SKU in this bin. Scan what you find here.</p>';
   progress();
 }
 function progress() {
-  const sys = cur.items.filter(i => !i.extra), c = sys.filter(i => i.counted !== '').length, ex = cur.items.length - sys.length;
-  $('progress').textContent = `${c}/${sys.length} SKUs counted${ex ? ' · ' + ex + ' extra' : ''}`;
+  const sys = cur.items.filter(i => !i.extra), c = sys.filter(i => pendingOf(i) === 0).length;
+  const pend = sys.reduce((t, i) => t + pendingOf(i), 0), ex = cur.items.reduce((t, i) => t + excessOf(i), 0);
+  $('progress').innerHTML = `${c}/${sys.length} SKUs done · <b style="color:${pend ? '#b91c1c' : '#166534'}">pending ${pend} pcs</b>${ex ? ` · <b style="color:#7c3aed">excess ${ex}</b>` : ''}`;
 }
-function updateCard(i) {
-  const el = $('sku' + i), it = cur.items[i];
-  if (el) el.className = `sku ${cardClass(it)} ${i === hit ? 'hit' : ''} ${it.open ? 'open' : ''}`;
+function unscan(i, field) {
+  const it = cur.items[i];
+  if (!it[field]) return;
+  it[field]--;
+  if (!excessOf(it) && !it.extra) it.excessOk = false;
+  if (it.extra && !it.good && !it.damage && !it.remarks) cur.items.splice(i, 1);   // an extra item with no scan left goes away
+  hit = -1; render(); saveDraft(); focusScan();
+}
+// Short / Sold are typed. They can never push the SKU over its system qty.
+function setReason(i, f, input) {
+  const it = cur.items[i], raw = String(input.value).trim();
+  if (/[^0-9]/.test(raw) || raw.length > 5) { input.value = it[f] || ''; focusScan(); return itemEnter(raw); }   // letters or a long number = a barcode scanned into the box
+  let v = raw === '' ? 0 : Math.floor(Number(raw));
+  if (!(v >= 0)) v = 0;
+  const max = Math.max(it.sys - (it.good + it.damage + (f === 'short' ? it.sold : it.short)), 0);
+  if (v > max) { v = max; input.value = v || ''; setStatus(`Only ${max} can be ${f} for this SKU (system ${it.sys}).`, false); beep(false); }
+  it[f] = v;
+  const el = $('sku' + i);
+  if (el) { el.className = `sku ${cardClass(it)} ${i === hit ? 'hit' : ''} ${it.open ? 'open' : ''}`; const p = el.querySelector('.qgrid div:nth-child(3)'); p.className = pendingOf(it) ? 'pend' : 'ok'; p.querySelector('b').textContent = pendingOf(it); }
   progress(); saveDraft();
 }
-function setField(i, f, input) {
-  const v = input.value;
-  // A barcode scanned while a qty box had focus: put the old qty back and treat it as a scan
-  if (NUM_FIELDS.includes(f) && String(v).replace(/\D/g, '').length > 6) {
-    input.value = cur.items[i][f];
-    focusScan(); itemEnter(v); return;
-  }
-  cur.items[i][f] = v;
-  updateCard(i);
-}
-function stepQty(i, d) {
-  const it = cur.items[i];
-  it.counted = String(Math.max(0, num(it.counted) + d));
-  $('q' + i).value = it.counted;
-  updateCard(i);
-}
-function toggleMore(i) { cur.items[i].open = !cur.items[i].open; updateCard(i); }
+function toggleMore(i) { cur.items[i].open = !cur.items[i].open; render(); }
 
 /* ---------- HHD scanner focus + keyboard ---------- */
-function focusScan() { if (cur) setTimeout(() => $('scan').focus(), 30); }
+function focusScan() { if (cur && !exPending) setTimeout(() => $('scan').focus(), 30); }
 function toggleKeyboard() {
   const on = $('scan').getAttribute('inputmode') === 'none';
   $('scan').setAttribute('inputmode', on ? 'text' : 'none');
@@ -393,31 +446,35 @@ function toggleKeyboard() {
 // A scanner "types" fast + Enter. If nothing has focus while a bin is open, send the keys to the scan box.
 document.addEventListener('keydown', e => {
   const a = document.activeElement;
-  if (!cur || e.ctrlKey || e.altKey || e.metaKey || $('camBox').style.display === 'flex') return;
+  if (!cur || exPending || e.ctrlKey || e.altKey || e.metaKey || $('camBox').style.display === 'flex') return;
   if (!a || a === document.body || a.tagName === 'BUTTON' || a.tagName === 'SELECT') {
     if (e.key.length === 1 || e.key === 'Enter') $('scan').focus();
   }
 }, true);
 
 /* ---------- Submit (saved on the phone first, then sent) ---------- */
+// Save only when, for every SKU, scanned + reasons = system qty.
 async function submitBin() {
-  if (!cur) return;
-  const whole = v => v === '' || (/^\d+$/.test(String(v).trim()));
-  const badNum = cur.items.find(i => NUM_FIELDS.some(f => !whole(i[f])));
-  if (badNum) return showMsg('Use whole numbers only (0, 1, 2 …): ' + (badNum.code || badNum.barcode || badNum.name), 'err');
-  const badDmg = cur.items.find(i => num(i.damage) > num(i.counted));
-  if (badDmg) return showMsg('Damage qty cannot be more than the counted qty: ' + (badDmg.code || badDmg.name), 'err');
-  const empty = cur.items.filter(i => !i.extra && i.counted === '');
-  const ask = empty.length
-    ? `${empty.length} SKU(s) have NO qty. They will be saved as 0 (not found in the bin).\n\nSubmit bin ${cur.bin}?`
-    : `Submit bin ${cur.bin}?`;
-  if (!confirm(ask)) return;
+  if (!cur || exPending) return;
+  const pend = cur.items.filter(i => pendingOf(i) > 0);
+  if (pend.length) {
+    $('pendBox').className = 'msg err';
+    $('pendBox').innerHTML = `<b>❌ Cannot save. ${pend.length} SKU(s) are pending:</b><br>` + pend.slice(0, 30).map(i =>
+      `• ${esc(i.code || i.barcode)} – ${esc(i.name)}: <b>pending ${pendingOf(i)}</b>`).join('<br>') + (pend.length > 30 ? '<br>…' : '') +
+      '<br><br>Scan the missing pieces, or press ▼ Not Available and enter Short / Sold, or scan them as Damage.';
+    beep(false);
+    $('pendBox').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    return;
+  }
+  $('pendBox').className = 'msg';
+  const ex = cur.items.reduce((t, i) => t + excessOf(i), 0);
+  if (!confirm(`Submit bin ${cur.bin}?` + (ex ? `\n\nIt has ${ex} EXCESS piece(s). A manager will check them.` : ''))) return;
   const p = {
     id: cur.id, bin: cur.bin, device_id: deviceId(),
     started_at: new Date(cur.openedAt).toISOString(), ended_at: new Date().toISOString(),
-    lines: cur.items.filter(i => i.counted !== '' || num(i.damage) || num(i.sold) || i.remarks).map(i => ({
+    lines: cur.items.filter(i => !i.extra || i.good || i.damage).map(i => ({
       sku: i.code || '', barcode: i.barcode || '', name: i.name || '',
-      counted: num(i.counted), damage: num(i.damage), sold: num(i.sold), remarks: i.remarks || '' }))
+      good: i.good, damage: i.damage, short: i.short, sold: i.sold, remarks: i.remarks || '' }))
   };
   const b = cur.bin;
   queue.push({ p, at: Date.now(), tries: 0 });
@@ -502,10 +559,12 @@ function fixFailed(i) {
   const extra = [];
   f.p.lines.forEach(l => {
     const k = norm(l.sku) + '|' + norm(l.barcode), s = byKey.get(k);
-    const v = { counted: String(l.counted), damage: l.damage ? String(l.damage) : '', sold: l.sold ? String(l.sold) : '', remarks: l.remarks || '' };
-    if (s) Object.assign(s, v); else extra.push(Object.assign({ code: l.sku, barcode: l.barcode, name: l.name, tag: '', extra: true }, v));
+    const good = l.good != null ? num(l.good) : Math.max(num(l.counted) - num(l.damage), 0);
+    const v = { good, damage: num(l.damage), short: num(l.short), sold: num(l.sold), remarks: l.remarks || '' };
+    if (s) { Object.assign(s, v); s.short = Math.min(s.short, Math.max(s.sys - s.good - s.damage - s.sold, 0)); s.excessOk = excessOf(s) > 0; }
+    else if (good + v.damage > 0) extra.push(Object.assign(blank({ code: l.sku, barcode: l.barcode, name: l.name }), v, { tag: '', extra: true, excessOk: true, sys: 0, short: 0, sold: 0 }));
   });
-  drafts[f.p.bin] = { bin: f.p.bin, id: uuid(), openedAt: Date.parse(f.p.started_at) || Date.now(), items: extra.concat(base), at: Date.now() };
+  drafts[f.p.bin] = { v: DRAFT_V, bin: f.p.bin, id: uuid(), openedAt: Date.parse(f.p.started_at) || Date.now(), mode: 'good', items: extra.concat(base), at: Date.now() };
   failed.splice(i, 1);
   Promise.all([save('drafts'), save('failed')]);
   showTab('count'); openBin(f.p.bin, true);
@@ -528,17 +587,17 @@ function showTab(t) {
   if (t === 'count') { if (cur) focusScan(); }
 }
 
-/* ---------- Product Info (bins only, no qty for pickers) ---------- */
+/* ---------- Product Info: bins + system qty ---------- */
 let infoIndex = null;
 function localInfo(q) {
   const t = norm(q);
-  if (!infoIndex) { infoIndex = new Map(); Object.keys(skus).forEach(b => skus[b].forEach(s => { const k = keyOf(s); (infoIndex.get(k) || infoIndex.set(k, []).get(k)).push(b); })); }
+  if (!infoIndex) { infoIndex = new Map(); Object.keys(skus).forEach(b => skus[b].forEach(s => { const k = keyOf(s); (infoIndex.get(k) || infoIndex.set(k, []).get(k)).push({ bin: b, qty: s.sys }); })); }
   let list, exact = true;
   const one = items.get(t) || items.get('0:' + strip0(t));
   if (one) list = data.items.filter(i => norm(i[0]) === norm(one.code) && norm(i[1]) === norm(one.barcode));
   else { exact = false; list = data.items.filter(i => (i[0] + ' ' + i[1] + ' ' + i[2]).toLowerCase().includes(t)); }
   return { exact, more: list.length > 20, local: true, products: list.slice(0, 20).map(i => ({
-    code: i[0], barcode: i[1], name: i[2], bins: (infoIndex.get(norm(i[0]) + '|' + norm(i[1])) || []).sort(sortN).map(b => ({ bin: b })) })) };
+    code: i[0], barcode: i[1], name: i[2], bins: (infoIndex.get(norm(i[0]) + '|' + norm(i[1])) || []).slice().sort((a, b) => sortN(a.bin, b.bin)) })) };
 }
 async function lookupInfo(q) {
   q = String(q || '').trim();
@@ -557,8 +616,8 @@ async function lookupInfo(q) {
   $('infoList').innerHTML = r.products.map(p => `<div class="card list">
     <div style="font-weight:700">${esc(p.name)}</div>
     <div class="muted">Code: ${esc(p.code)} | Barcode: ${esc(p.barcode)}</div>
-    <div style="margin-top:4px">Kept in <b>${p.bins.length}</b> bin(s)</div>
-    <table><tr><th>Bin</th></tr>${p.bins.map(b => `<tr${b.bin === curBin ? ' style="background:#fef3c7;font-weight:700"' : ''}><td>${esc(b.bin)}${b.bin === curBin ? ' ← open bin' : ''}</td></tr>`).join('')}</table></div>`).join('');
+    <div style="margin-top:4px">Kept in <b>${p.bins.length}</b> bin(s) · total system qty <b>${esc(p.total != null ? p.total : p.bins.reduce((t, b) => t + num(b.qty), 0))}</b></div>
+    <table><tr><th>Bin</th><th style="text-align:right">System Qty</th></tr>${p.bins.map(b => `<tr${b.bin === curBin ? ' style="background:#fef3c7;font-weight:700"' : ''}><td>${esc(b.bin)}${b.bin === curBin ? ' ← open bin' : ''}</td><td style="text-align:right">${esc(b.qty)}</td></tr>`).join('')}</table></div>`).join('');
   $('infoQ').select();
 }
 
