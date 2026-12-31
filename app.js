@@ -3,7 +3,7 @@
    Picker : login → bin → blind count → saved on the phone → sent to Supabase (works offline)
    Manager: upload stock file (dashboard comes in the next step)
    ===================================================================== */
-const APP_VERSION = '2.4.0';
+const APP_VERSION = '2.6.0';
 const XLSX_URL  = 'https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js';
 const DRAFT_V = 3;                     // drafts of older app versions are not used
 
@@ -160,7 +160,7 @@ async function pickerStart() {
   if (got[5]) useData(got[5]);
   else $('sub').textContent = me.store_code + ' · no list yet';
   showTab('count');
-  if (navigator.onLine) await refreshData(false);
+  if (navigator.onLine) { await refreshData(false); loadRecount(false); }
   else if (!data) showMsg('No stock list on this phone yet. Connect to the internet once.', 'warn');
   window.addEventListener('online', () => { drawBadge(); syncNow(); });
   window.addEventListener('offline', drawBadge);
@@ -348,7 +348,9 @@ function scanned(i, field, excess) {
   hit = i; render(); saveDraft();
   if (excess) beep(false); else beep(true);
   setStatus(`${field === 'damage' ? '⚠️ Damage' : '✅'} <b>${esc(it.name)}</b> → ${it.extra || excess ? 'EXCESS ' + excessOf(it) : 'pending ' + pendingOf(it)}`, !excess);
-  const box = $('scan').closest('.card') || $('skuList'); if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });   // scan box + top card in view
+  const el = $('sku' + hit), box = $('scan').closest('.card') || $('skuList');
+  if (hit > 0 && el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });      // a SKU with damage etc. stays in the bottom group
+  else if (box) box.scrollIntoView({ behavior: 'smooth', block: 'start' });            // scan box + top card in view
   focusScan();
 }
 
@@ -375,11 +377,20 @@ function exDecide(yes) {
 
 /* ---------- SKU cards ---------- */
 function cardClass(it) { return it.extra || excessOf(it) > 0 ? 'extra' : pendingOf(it) === 0 ? 'done' : ''; }
+// SKUs with Short / Sold / Damage go to the bottom of the list, so the picker checks them again before saving
+function hasIssue(it) { return it.short > 0 || it.sold > 0 || it.damage > 0; }
+function arrange() {
+  const keep = hit >= 0 ? cur.items[hit] : null;
+  cur.items = cur.items.filter(x => !hasIssue(x)).concat(cur.items.filter(hasIssue));
+  hit = keep ? cur.items.indexOf(keep) : -1;
+}
 function render() {
   if (!cur) return;
+  arrange();
+  const firstIssue = cur.items.findIndex(hasIssue);
   $('skuList').innerHTML = cur.items.map((it, i) => {
     const pend = pendingOf(it), ex = excessOf(it);
-    return `
+    return (i === firstIssue ? '<div class="issuehead">⚠ Short / Sold / Damage – check these again before you save</div>' : '') + `
   <div class="sku ${cardClass(it)} ${i === hit ? 'hit' : ''} ${it.open ? 'open' : ''}" id="sku${i}">
     ${it.extra ? '<span class="tag extra">EXCESS – not in system for this bin</span>' : ex > 0 ? `<span class="tag extra">EXCESS +${ex}</span>` : ''}${it.tag === 'new' ? '<span class="tag new">🆕 NEW SKU</span>' : ''}${it.tag === 'up' ? '<span class="tag up">🔼 QTY CHANGED</span>' : ''}${it.damage ? '<span class="tag dmg">Damage ' + it.damage + '</span>' : ''}${it.short ? '<span class="tag dmg">Short ' + it.short + '</span>' : ''}${it.sold ? '<span class="tag sold">Sold ' + it.sold + '</span>' : ''}
     <div class="nm">${esc(it.name)}</div>
@@ -395,8 +406,8 @@ function render() {
     </div>
     <div class="more">
       ${it.extra ? '' : `
-      <div><label>Short qty (not found)</label><input type="text" inputmode="numeric" autocomplete="off" value="${it.short || ''}" placeholder="0" oninput="setReason(${i},'short',this)" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}"></div>
-      <div><label>Sold qty (already sold)</label><input type="text" inputmode="numeric" autocomplete="off" value="${it.sold || ''}" placeholder="0" oninput="setReason(${i},'sold',this)" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}"></div>
+      <div><label>Short qty (not found)</label><input type="text" inputmode="numeric" autocomplete="off" value="${it.short || ''}" placeholder="0" oninput="setReason(${i},'short',this)" onchange="render()" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}"></div>
+      <div><label>Sold qty (already sold)</label><input type="text" inputmode="numeric" autocomplete="off" value="${it.sold || ''}" placeholder="0" oninput="setReason(${i},'sold',this)" onchange="render()" onkeydown="if(event.key==='Enter'){event.preventDefault();focusScan();}"></div>
       <div class="rm"><label>Damage / Non-saleable: SCAN each piece</label>
         <div class="row"><button type="button" class="btn-red" style="flex:1" onclick="setMode('damage')">⚠ Scan damaged pieces</button>
         <span style="font-weight:700;padding:0 8px">${it.damage}</span>
@@ -445,10 +456,11 @@ function toggleKeyboard() {
 }
 // A scanner "types" fast + Enter. If nothing has focus while a bin is open, send the keys to the scan box.
 document.addEventListener('keydown', e => {
-  const a = document.activeElement;
-  if (!cur || exPending || e.ctrlKey || e.altKey || e.metaKey ) return;
+  const a = document.activeElement, inRecount = !$('tabRecount').classList.contains('hide');
+  if (e.ctrlKey || e.altKey || e.metaKey) return;
+  if (inRecount ? !rc : (!cur || exPending)) return;
   if (!a || a === document.body || a.tagName === 'BUTTON' || a.tagName === 'SELECT') {
-    if (e.key.length === 1 || e.key === 'Enter') $('scan').focus();
+    if (e.key.length === 1 || e.key === 'Enter') $(inRecount ? 'rcScan' : 'scan').focus();
   }
 }, true);
 
@@ -577,7 +589,7 @@ function dropFailed(i) {
 
 /* ---------- Tabs ---------- */
 function showTab(t) {
-  ['count', 'info', 'me'].forEach(x => {
+  ['count', 'recount', 'info', 'me'].forEach(x => {
     $('tab' + x[0].toUpperCase() + x.slice(1)).classList.toggle('hide', x !== t);
     $('tb' + x[0].toUpperCase() + x.slice(1)).className = x === t ? 'on' : '';
   });
@@ -585,6 +597,105 @@ function showTab(t) {
   if (t === 'me') renderMe();
   if (t === 'info') setTimeout(() => $('infoQ').focus(), 50);
   if (t === 'count') { if (cur) focusScan(); }
+  if (t === 'recount') { if (rc) rcFocus(); else loadRecount(false); }
+}
+
+/* =====================================================================
+   RECOUNT ISSUE SKU (pickers): Short / Damage / Excess of another picker are scanned again.
+   Only after the recount the SKU counts on the dashboard. Needs internet to save.
+   ===================================================================== */
+let rcRows = [], rc = null;
+async function loadRecount(show) {
+  if (!navigator.onLine) { $('rcStatus').textContent = '📴 No internet. The recount list needs internet.'; return; }
+  if (show) $('rcStatus').textContent = 'Loading…';
+  const { data: d, error } = await sb.rpc('recount_list');
+  if (error) { $('rcStatus').textContent = '❌ ' + errText(error); return; }
+  // [line id, bin, sku, barcode, name, system qty, good, damage, short, excess, sold, counted by, counted by me, date, in system]
+  rcRows = d || [];
+  const can = rcRows.filter(r => !r[12]).length;
+  $('rcBadge').textContent = can ? String(can) : '';
+  $('rcStatus').textContent = rcRows.length ? `${can} SKU(s) to recount` + (rcRows.length > can ? ` · ${rcRows.length - can} counted by you (another picker must recount)` : '')
+                                            : '✅ Nothing to recount.';
+  renderRecount();
+}
+function issueText(r) {
+  const p = [];
+  if (+r[8]) p.push(`<span style="color:#b91c1c">Short ${r[8]}</span>`);
+  if (+r[7]) p.push(`<span style="color:#7c3aed">Damage ${r[7]}</span>`);
+  if (+r[9]) p.push(`<span style="color:#2563eb">Excess ${r[9]}</span>`);
+  return p.join(' · ');
+}
+function renderRecount() {
+  $('rcList').innerHTML = rcRows.map((r, i) => `
+    <div class="rcitem">
+      <div class="bin">📍 ${esc(r[1])}</div>
+      <div class="nm">${esc(r[4] || 'Unknown item')}</div>
+      <div class="meta">Code: ${esc(r[2] || '–')} &nbsp;|&nbsp; Barcode: ${esc(r[3] || '–')}</div>
+      <div class="iss">${issueText(r)}</div>
+      <div class="rcgrid"><div><span>System</span><b>${r[14] ? r[5] : 0}</b></div><div><span>Good</span><b>${r[6]}</b></div><div><span>Damage</span><b>${r[7]}</b></div><div><span>Sold</span><b>${r[10]}</b></div></div>
+      <div class="muted" style="margin:6px 0">Counted by ${esc(r[11])} · ${esc(r[13] || '')}</div>
+      ${r[12] ? '<div class="muted" style="color:#92400e;font-weight:600">You counted this SKU. Another picker must recount it.</div>'
+              : `<button class="btn-pri" onclick="rcOpen(${i})">🔁 Recount</button>`}
+    </div>`).join('');
+}
+function rcOpen(i) {
+  const r = rcRows[i];
+  rc = { line: r[0], bin: r[1], code: r[2], barcode: r[3], name: r[4], sys: r[14] ? Number(r[5]) : 0, sold: Number(r[10]), inSys: r[14], good: 0, damage: 0, mode: 'good', first: r };
+  $('rcTitle').textContent = 'Recount · Bin ' + r[1];
+  $('rcInfo').innerHTML = `<div class="nm">${esc(r[4] || 'Unknown item')}</div><div class="meta">Code: ${esc(r[2] || '–')} &nbsp;|&nbsp; Barcode: ${esc(r[3] || '–')}</div>
+    <div class="muted">First count by ${esc(r[11])}: ${issueText(r)}${+r[10] ? ' · Sold ' + r[10] + ' (stays)' : ''}</div>`;
+  $('rcCard').classList.remove('hide'); $('rcList').classList.add('hide'); $('rcHead').classList.add('hide');
+  rcMode('good'); rcDraw(); rcFocus(); window.scrollTo(0, 0);
+}
+function rcClose() {
+  if (rc && (rc.good || rc.damage) && !confirm('Close without saving? Your scans for this recount are lost.')) return;
+  rc = null; $('rcCard').classList.add('hide'); $('rcList').classList.remove('hide'); $('rcHead').classList.remove('hide');
+}
+function rcFocus() { setTimeout(() => $('rcScan').focus(), 30); }
+function rcMode(m) {
+  if (!rc) return; rc.mode = m;
+  $('rcGood').className = m === 'good' ? 'btn-pri' : 'btn-sec';
+  $('rcDmg').className = m === 'damage' ? 'btn-red' : 'btn-sec';
+  $('rcModeNote').textContent = m === 'damage' ? '⚠ DAMAGE MODE: every scan is counted as damaged. Press ✅ Good when done.' : '';
+  rcFocus();
+}
+function rcResult() {
+  const need = rc.sys - rc.sold, have = rc.good + rc.damage;
+  return { short: Math.max(need - have, 0), excess: Math.max(have - need, 0) };
+}
+function rcDraw() {
+  const x = rcResult();
+  $('rcCounts').innerHTML = `<div class="rcgrid">
+      <div><span>System</span><b>${rc.sys}</b></div><div><span>Good</span><b>${rc.good}</b></div>
+      <div><span>Damage</span><b>${rc.damage}</b></div><div><span>${x.excess ? 'Excess' : 'Short'}</span><b style="color:${x.short || x.excess ? '#b91c1c' : '#15803d'}">${x.excess || x.short}</b></div></div>
+    <div class="row" style="margin-top:8px;gap:6px">
+      <button class="btn-sec btn-sm" style="flex:1" onclick="rcUnscan('good')">− 1 Good</button>
+      <button class="btn-sec btn-sm" style="flex:1" onclick="rcUnscan('damage')">− 1 Damage</button></div>`;
+}
+function rcUnscan(f) { if (rc && rc[f] > 0) { rc[f]--; rcDraw(); } rcFocus(); }
+function rcEnter(v) {
+  v = String(v || '').trim(); if (!rc || !v) return;
+  const lo = v.toLowerCase();
+  if (lo !== String(rc.barcode || '').toLowerCase() && lo !== String(rc.code || '').toLowerCase()) {
+    beep(false); $('rcMsg').innerHTML = `<b style="color:#b91c1c">❌ Wrong item (${esc(v)}). Scan only ${esc(rc.code || rc.barcode)}.</b>`; return;
+  }
+  rc[rc.mode]++; beep(true);
+  $('rcMsg').innerHTML = rc.mode === 'damage' ? '⚠ Damage +1' : '✅ Good +1';
+  rcDraw(); rcFocus();
+}
+async function rcSave() {
+  if (!rc) return;
+  if (!navigator.onLine) return showMsg('📴 No internet. Move to a place with signal and press Save Recount again.', 'warn');
+  const x = rcResult();
+  const sum = `Good ${rc.good} · Damage ${rc.damage}` + (x.short ? ` → Short ${x.short}` : '') + (x.excess ? ` → Excess ${x.excess}` : '') + (!x.short && !x.excess ? ' → all OK' : '');
+  if (!confirm('Save this recount?\n\n' + rc.bin + ' · ' + (rc.code || rc.barcode) + '\n' + sum)) return;
+  $('rcSave').disabled = true;
+  const { data: d, error } = await sb.rpc('recount_submit', { p_line: rc.line, p_good: rc.good, p_damage: rc.damage });
+  $('rcSave').disabled = false;
+  if (error) return showMsg('❌ Not saved: ' + errText(error), 'err');
+  rc = null; $('rcCard').classList.add('hide'); $('rcList').classList.remove('hide'); $('rcHead').classList.remove('hide');
+  showMsg(`✅ Recount saved: bin ${d.bin} · good ${d.good} · damage ${d.damage}` + (d.short ? ` · short ${d.short}` : '') + (d.excess ? ` · excess ${d.excess}` : ''), 'ok');
+  loadRecount(false);
 }
 
 /* ---------- Product Info: bins + system qty ---------- */
@@ -649,6 +760,7 @@ document.addEventListener('DOMContentLoaded', () => {
   autoScan('scan', v => { $('scan').value = ''; itemEnter(v); }, () => $('scan').getAttribute('inputmode') === 'none');
   autoScan('binSearch', v => binEnter(v), () => false);
   autoScan('infoQ', v => lookupInfo(v), () => false);
+  autoScan('rcScan', v => { $('rcScan').value = ''; rcEnter(v); }, () => true);
 });
 
 /* =====================================================================
@@ -755,10 +867,11 @@ async function uploadStock() {
     btn.textContent = 'Finishing…';
     const { data: r, error: e2 } = await sb.rpc('finish_stock_upload', { p_upload: up });
     if (e2) throw e2;
-    showMsg(`✅ Stock uploaded for ${st.code}.\n${r.lines} bin+SKU lines · total qty ${r.total_qty}` + (r.changes ? `\n${r.changes} new SKU / qty increased in already counted bins (they need a recount).` : ''), 'ok');
+    const okText = `✅ Stock uploaded for ${st.code}.\n${r.lines} bin+SKU lines · total qty ${r.total_qty}` + (r.changes ? `\n${r.changes} new SKU / qty increased in already counted bins (they need a recount).` : '');
     $('upFile').value = ''; parsed = null; $('upInfo').textContent = '';
     loadUploads();
-    if (typeof dashReload === 'function') dashReload(true);
+    if (typeof dashReload === 'function') await dashReload(true);     // the reload clears messages, so show the result after it
+    showMsg(okText, 'ok');
   } catch (e) { showMsg('❌ Upload failed: ' + errText(e) + '\nNothing was changed. Try again.', 'err'); btn.disabled = false; }
   finally { btn.textContent = 'Upload'; }
 }

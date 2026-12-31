@@ -8,7 +8,7 @@ const UPLOAD_ROLES = ['store_manager', 'head'];
 const ROUND_ROLES = ['store_manager', 'city_manager', 'head'];
 const ACT_ROLES = ['store_manager', 'city_manager', 'head'];      // undo, excess approval, move tasks, Users & Stores
 const ESCALATE = { city_manager: 24, head: 48 };                   // excess waiting this many hours shows to them
-const DETAIL = ['Bins Counted', 'Bins Complete', 'Short Qty', 'Excess Qty', 'Damage Qty', 'Sold Qty'];   // cards that open a list on double-click
+const DETAIL = ['Bins Counted', 'Bins Complete', 'Short / Damage / Excess', 'Recount Pending', 'Short Qty', 'Excess Qty', 'Damage Qty', 'Sold Qty'];   // cards that open a list on double-click
 const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 /* ---------- number / date text ---------- */
@@ -20,6 +20,12 @@ function dd(v) {                                   // '2026-12-28' -> 28-Dec-202
   if (!v) return '';
   const m = String(v).match(/^(\d{4})-(\d{2})-(\d{2})/);
   return m ? `${m[3]}-${MON[+m[2] - 1]}-${m[1]}` : String(v);
+}
+function hm(v) { return v ? new Date(v).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : ''; }
+function dur(secs) {                                // 754 -> "12 min 34 s", 3900 -> "1 h 05 min"
+  secs = Math.max(0, Math.round(Number(secs) || 0));
+  const h = Math.floor(secs / 3600), m = Math.floor(secs % 3600 / 60), x = secs % 60;
+  return h ? `${h} h ${String(m).padStart(2, '0')} min` : m ? `${m} min ${String(x).padStart(2, '0')} s` : `${x} s`;
 }
 function dt(v) { return v ? new Date(v).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : ''; }
 function isToday(v) { return v && new Date(v).toDateString() === new Date().toDateString(); }
@@ -72,9 +78,9 @@ const rows2 = s => PRICES.map(([k, label]) => [s.store_code, s.store_name, label
   nf(s.short_skus), rs(s[k].short_value), nf(s.var_skus), rs(s[k].var_value)]);
 function totalOf(list) {
   const t = { store_code: 'TOTAL', store_name: list.length + ' stores', unit: {}, mrp: {} };
-  ['bins_counted', 'error_bins', 'sku_lines', 'error_skus', 'system_qty', 'phy_qty', 'short_qty', 'excess_qty', 'damage_qty', 'sold_qty',
+  ['bins_counted', 'error_bins', 'sku_lines', 'total_skus', 'error_skus', 'system_qty', 'phy_qty', 'short_qty', 'excess_qty', 'damage_qty', 'sold_qty',
    'excess_skus', 'short_skus', 'var_skus', 'total_bins', 'bins_complete', 'bins_partial', 'bins_pending', 'unverified_qty',
-   'racks_total', 'racks_complete', 'racks_partial', 'racks_pending', 'unverified_issues'].forEach(k => { t[k] = list.reduce((a, s) => a + Number(s[k] || 0), 0); });
+   'racks_total', 'racks_complete', 'racks_partial', 'racks_pending', 'unverified_issues', 'recount_pending'].forEach(k => { t[k] = list.reduce((a, s) => a + Number(s[k] || 0), 0); });
   PRICES.forEach(([p]) => ['total_value', 'excess_value', 'short_value', 'var_value'].forEach(k => { t[p][k] = Math.round(list.reduce((a, s) => a + Number(s[p][k] || 0), 0) * 100) / 100; }));
   t.bin_accuracy = acc(t.bins_counted - t.error_bins, t.bins_counted);
   t.sku_accuracy = acc(t.sku_lines - t.error_skus, t.sku_lines);
@@ -178,14 +184,19 @@ async function dashReload() {
 /* ---------- Overview cards (one store, or the TOTAL of all stores) ---------- */
 function cardsHtml(s, rk, exGo, toCheck) {
   const cards = [['Total Racks', rk.total], ['Racks Complete', rk.ok], ['Racks Partial', rk.part], ['Racks Pending', rk.pend],
-    ['Total Bins', s.total_bins], ['Bins Complete', s.bins_complete], ['Bins Partial', s.bins_partial], ['Bins Pending', s.bins_pending],
-    ['Bins Counted', s.bins_counted], ['Short Qty', s.short_qty], ['Excess Qty', s.excess_qty], ['Unverified Excess', s.unverified_qty], ['Damage Qty', s.damage_qty], ['Sold Qty', s.sold_qty], ['Short/Dmg/Sold to Check', toCheck],
+    ['Total Bins', s.total_bins], ['Bins Complete', s.bins_complete], ['Bins Pending', s.bins_pending], ['Bins Counted', s.bins_counted],
+    ['Total SKUs', s.total_skus], ['SKUs Counted', s.sku_lines], ['Short / Damage / Excess', [s.short_qty, s.damage_qty, s.excess_qty]],
+    ['Recount Pending', s.recount_pending], ['Unverified Excess', s.unverified_qty], ['Short/Dmg/Sold to Check', toCheck],
     ['Qty Accuracy', pc(s.qty_accuracy)], ['Bin Accuracy', pc(s.bin_accuracy)], ['SKU Accuracy', pc(s.sku_accuracy)]];
   return `<p class="muted" style="margin:0 0 8px">Double-click a <b style="color:#2563eb">blue</b> card to open its list (with date filter and CSV).</p>
-      <div class="cards">${cards.map(c => c[0] === 'Short/Dmg/Sold to Check'
+      <div class="cards">${cards.map(c => c[0] === 'Recount Pending'
+        ? `<div class="tap" style="border-color:#f59e0b" ondblclick="openDetail('Recount Pending')" title="Waiting for a recount by another picker. Not counted yet.">${c[0]} ⧉<b style="color:${Number(c[1]) ? '#b45309' : ''}">${nf(c[1])}</b></div>`
+        : c[0] === 'Short/Dmg/Sold to Check'
         ? `<div class="tap" style="border-color:#dc2626" ondblclick="openDetail('To Check')" title="Double-click to check them">${c[0]} ⧉<b style="color:${Number(c[1]) ? '#b91c1c' : ''}">${nf(c[1])}</b></div>`
         : c[0] === 'Unverified Excess'
         ? `<div class="tap" style="border-color:#dc2626" ondblclick="${exGo}" title="Double-click to check them">${c[0]} ⧉<b style="color:${Number(c[1]) ? '#b91c1c' : ''}">${nf(c[1])}</b></div>`
+        : c[0] === 'Short / Damage / Excess'
+        ? `<div class="tap" ondblclick="D.sdeType='all';openDetail('${c[0]}')" title="Double-click to open the list">${c[0]} ⧉<b><span style="color:#b91c1c" title="Short">${nf(c[1][0])}</span> · <span style="color:#7c3aed" title="Damage">${nf(c[1][1])}</span> · <span style="color:#2563eb" title="Excess">${nf(c[1][2])}</span></b></div>`
         : DETAIL.includes(c[0])
         ? `<div class="tap" ondblclick="openDetail('${c[0]}')" title="Double-click to open the list">${c[0]} ⧉<b>${nf(c[1])}</b></div>`
         : `<div>${c[0]}<b>${typeof c[1] === 'string' ? esc(c[1]) : nf(c[1])}</b></div>`).join('')}</div>`;
@@ -240,7 +251,7 @@ function renderStore() {
   const d = D.one, s = d.summary, st = d.store;
   const p = n => s.total_bins ? n * 100 / s.total_bins : 0;
   const up = d.upload;
-  const unv = d.excess.filter(x => x[12] === 'unverified').length, mopen = d.moves.filter(m => m[8] === 'open').length, chk = d.issues.filter(r => r[17] === 'unverified').length;
+  const unv = d.excess.filter(x => x[12] === 'unverified').length, mopen = d.moves.filter(m => m[8] === 'open').length, chk = d.issues.filter(r => r[17] === 'unverified' && r[23] !== 'pending').length;
   const tabs = [['overview', 'Overview'], ['racks', 'Racks'], ['bins', 'Bins'], ['pickers', 'Pickers'], ['issues', `Issues (${d.issues.filter(r => r[8] > 0 || r[9] > 0 || r[10] > 0 || r[11] > 0).length})`],
     ['excess', `${unv ? '🔴 ' : ''}Excess (${unv} to check)`], ['check', `${chk ? '🔴 ' : ''}Short/Dmg/Sold (${chk} to check)`], ['moves', `Moves (${mopen} open)`],
     ['recount', `Recount (${d.changes.length})`], ['history', 'History'], ['log', 'Change log']];
@@ -273,7 +284,7 @@ function storeTab(t) {
   const d = D.one, s = d.summary, body = $('tabBody');
   if (t === 'overview') {
     const racks = d.racks, rc = x => racks.filter(r => r[1] === x).length;
-    body.innerHTML = cardsHtml(s, { total: racks.length, ok: rc('Complete'), part: rc('Partial'), pend: rc('Pending') }, "storeTab('excess')", d.issues.filter(r => r[17] === 'unverified').length) +
+    body.innerHTML = cardsHtml(s, { total: racks.length, ok: rc('Complete'), part: rc('Partial'), pend: rc('Pending') }, "storeTab('excess')", d.issues.filter(r => r[17] === 'unverified' && r[23] !== 'pending').length) +
       `<p class="muted" style="margin:0 0 8px">Excess counts in the tables only after a manager approves it. Unverified excess is shown apart.</p>` +
       tableCard('acc', 'Accuracy', H1, [row1(s)], { noSearch: true, headCls: H1C }) +
       tableCard('val', 'Value variance', H2, rows2(s), { noSearch: true, headCls: H2C });
@@ -291,8 +302,9 @@ function storeTab(t) {
       d.pickers.map(r => [dd(r[0]), r[1], ...r.slice(2).map(nf)]));
   } else if (t === 'issues') {
     body.innerHTML = tableCard('issues', 'Short / Excess / Damage / Sold (latest count of each bin)',
-      ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Short', 'Excess', 'Excess Status', 'Damage', 'Sold', 'Short/Dmg/Sold Check', 'Value Diff (Unit)', 'Value Diff (MRP)', 'Remarks'],
-      d.issues.filter(r => r[8] > 0 || r[9] > 0 || r[10] > 0 || r[11] > 0).map(r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], ...r.slice(6, 10).map(nf), exLabel(r[15]), nf(r[10]), nf(r[11]), chLabel(r[17]), rs(r[12]), rs(r[13]), r[14] || '']),
+      ['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Short', 'Excess', 'Excess Status', 'Damage', 'Sold', 'Recount', 'Short/Dmg/Sold Check', 'Value Diff (Unit)', 'Value Diff (MRP)', 'Remarks'],
+      d.issues.filter(r => r[8] > 0 || r[9] > 0 || r[10] > 0 || r[11] > 0).map(r => [dd(r[0]), r[1], r[2], r[3], r[4], r[5], ...r.slice(6, 10).map(nf), r[23] === 'pending' ? '–' : exLabel(r[15]), nf(r[10]), nf(r[11]),
+        r[23] === 'pending' ? '⏳ Recount pending' : r[23] === 'done' ? '🔁 ' + (r[24] || '') : '', r[23] === 'pending' ? '–' : chLabel(r[17]), rs(r[12]), rs(r[13]), r[14] || '']),
       { note: 'Value diff counts approved excess only.' });
   } else if (t === 'recount') {
     body.innerHTML = tableCard('recount', 'Recount needed: New SKU / Qty increased after the count', ['Found At', 'Rack', 'Bin', 'SKU Code', 'SKU Name', 'Qty at CC', 'Qty Now', 'Type', 'CC Date', 'CC By'],
@@ -359,13 +371,30 @@ function detailData(name) {
   const all = D.view === 'all';
   const d = all ? D.allDet : D.one;                          // all stores: every row starts with the store code
   const S = r => all ? r.slice(1) : r, st = r => all ? [r[0]] : [], sh = all ? ['Store'] : [];
-  const I = all ? (d.issues || []) : d.issues;
+  const pendingRc = r => S(r)[23] === 'pending';
+  const I = ((all ? d.issues : d.issues) || []).filter(r => name === 'Recount Pending' ? pendingRc(r) : !pendingRc(r));
+  const RC = r => r[23] === 'done' ? `🔁 ${r[24] || ''}` + (r[26] ? ` (first: S${r[26].short} D${r[26].damage} E${r[26].excess} by ${r[26].picker || ''})` : '') : '';
+  if (name === 'Recount Pending') return {
+    title: 'Recount Pending (waiting for another picker – not counted yet)', qtyLabel: 'SKU lines',
+    head: sh.concat(['Date', 'Counted By', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Good', 'Damage', 'Short', 'Excess', 'Sold']),
+    items: I.map(x => { const r = S(x); return { date: r[0], qty: 1, line: r, row: st(x).concat([dd(r[0]), r[1], r[2], r[3], r[4], r[5], nf(r[6]), nf(r[7] - r[10]), nf(r[10]), nf(r[8]), nf(r[9]), nf(r[11])]) }; }) };
   const iss = (col, extra) => I.filter(r => Number(S(r)[col]) > 0).map(r => ({ date: S(r)[0], qty: Number(S(r)[col]), line: S(r), row: st(r).concat(extra(S(r))) }));
   if (name === 'Bins Counted') return {
     title: 'Bins Counted (latest count of each bin)', qtyLabel: 'bins',
-    head: sh.concat(['Date', 'Picker', 'Bin', 'Rack', 'Status', 'SKU Lines', 'System Qty', 'Counted', 'Short', 'Excess', 'Damage', 'Sold', 'Saved At']),
+    head: sh.concat(['Date', 'Picker', 'Bin', 'Rack', 'Start Time', 'End Time', 'Time Taken', 'Status', 'SKU Lines', 'System Qty', 'Counted', 'Short', 'Excess', 'Damage', 'Sold']),
     items: (d.counted || []).map(x => { const r = S(x); return { date: r[0], qty: 1, id: r[12], bin: r[2], received: r[14],
-      row: st(x).concat([dd(r[0]), r[1], r[2], r[3], r[11], nf(r[4]), nf(r[5]), nf(r[6]), nf(r[7]), nf(r[8]), nf(r[9]), nf(r[10]), dt(r[13])]) }; }) };
+      row: st(x).concat([dd(r[0]), r[1], r[2], r[3], hm(r[15]), hm(r[13]), dur(r[16]), r[11], nf(r[4]), nf(r[5]), nf(r[6]), nf(r[7]), nf(r[8]), nf(r[9]), nf(r[10])]) }; }) };
+  if (name === 'Short / Damage / Excess') {
+    const T = D.sdeType || 'all', col = { short: 8, damage: 10, excess: 9 };
+    const pick = r => T === 'all' ? (r[8] > 0 || r[9] > 0 || r[10] > 0) : r[col[T]] > 0;
+    return {
+      title: { all: 'Short, Damage and Excess', short: 'Short (found less than system)', damage: 'Damage', excess: 'Excess (found more than system)' }[T],
+      qtyLabel: T === 'all' ? 'qty (short + damage + excess)' : T + ' qty', check: T !== 'excess', sde: true,
+      head: sh.concat(['Date', 'Picker', 'Bin', 'SKU Code', 'Barcode', 'SKU Name', 'System Qty', 'Counted', 'Short', 'Damage', 'Excess', 'Recount', 'Excess Status', 'Check Status', 'Value Diff (Unit)', 'Value Diff (MRP)', 'Remarks']),
+      items: I.filter(x => pick(S(x))).map(x => { const r = S(x); return { date: r[0], line: r,
+        qty: T === 'all' ? Number(r[8]) + Number(r[10]) + Number(r[9]) : Number(r[col[T]]),
+        row: st(x).concat([dd(r[0]), r[1], r[2], r[3], r[4], r[5], nf(r[6]), nf(r[7]), nf(r[8]), nf(r[10]), nf(r[9]), RC(r), exLabel(r[15]), chLabel(r[17]), rs(r[12]), rs(r[13]), r[14] || '']) }; }) };
+  }
   if (name === 'Bins Complete') return {
     title: 'Bins Complete (current status)', qtyLabel: 'bins',
     head: sh.concat(['Counted On', 'Counted By', 'Bin', 'Rack', 'SKUs', 'System Qty']),
@@ -394,7 +423,7 @@ function detailData(name) {
   return { title: name, head: [], items: [] };
 }
 // All stores: load the list of one card (all dates of the open round; the page filters dates itself)
-const ALL_KEY = { 'Bins Counted': 'counted', 'Bins Complete': 'bins', 'Short Qty': 'issues', 'Excess Qty': 'issues', 'Damage Qty': 'issues', 'Sold Qty': 'issues', 'To Check': 'issues' };
+const ALL_KEY = { 'Bins Counted': 'counted', 'Bins Complete': 'bins', 'Short / Damage / Excess': 'issues', 'Recount Pending': 'issues', 'Short Qty': 'issues', 'Excess Qty': 'issues', 'Damage Qty': 'issues', 'Sold Qty': 'issues', 'To Check': 'issues' };
 async function openDetail(name) {
   const all = D.view === 'all';
   D.tab = 'detail'; D.detail = name;
@@ -410,6 +439,8 @@ async function openDetail(name) {
         <div><label>To date</label><input type="date" id="xTo" value="${$('dTo').value}" onchange="drawDetail()"></div>
         <div style="min-width:0"><button class="btn-sec" onclick="$('xFrom').value='';$('xTo').value='';drawDetail()">All dates</button></div>
       </div>
+      ${name === 'Short / Damage / Excess' ? `<div class="row" id="xType" style="gap:6px;flex-wrap:wrap;margin:8px 0 4px">${[['all', 'All'], ['short', 'Short'], ['damage', 'Damage'], ['excess', 'Excess']]
+        .map(t => `<button class="${(D.sdeType || 'all') === t[0] ? 'btn-pri' : 'btn-sec'}" style="width:auto" onclick="D.sdeType='${t[0]}';document.querySelectorAll('#xType button').forEach(b=>b.className='btn-sec');this.className='btn-pri';drawDetail()">${t[1]}</button>`).join('')}</div>` : ''}
       <p class="muted" id="xInfo" style="margin-bottom:0"></p></div>
     <div id="xEdit"></div>
     <div id="xTable">${all ? '<p class="muted">⏳ Loading…</p>' : ''}</div>`;
@@ -427,7 +458,9 @@ function drawDetail() {
   const x = detailData(D.detail), f = $('xFrom').value, t = $('xTo').value, all = D.view === 'all';
   const list = x.items.filter(i => (!f || (i.date && i.date >= f)) && (!t || (i.date && i.date <= t)));
   const canUndo = D.detail === 'Bins Counted' && ACT_ROLES.includes(me.role);
+  const sumOf = c => list.reduce((a, i) => a + Number(i.line[c] || 0), 0);
   $('xInfo').textContent = `${list.length} rows · total ${x.qtyLabel}: ${nf(list.reduce((a, i) => a + i.qty, 0))}` +
+    (x.sde ? ` (short ${nf(sumOf(8))} · damage ${nf(sumOf(10))} · excess ${nf(sumOf(9))})` : '') +
     (all ? ` · ${new Set(list.map(i => i.row[0])).size} store(s)` : '') +
     (f || t ? ` · ${f ? dd(f) : '…'} to ${t ? dd(t) : '…'}` : ' · all dates of this round') +
     (canUndo ? ' · ↩ Undo takes back a WRONG count (it stays in history). ' + (me.role === 'store_manager' ? 'Store Manager: same day only.' : '') : '');
@@ -695,7 +728,7 @@ async function saveStore(id) {
 const ACTS = { user_create: 'User added', user_update: 'User changed', user_deactivate: 'User deactivated', user_activate: 'User activated', user_pin: 'PIN changed',
   store_create: 'Store added', store_update: 'Store changed', store_deactivate: 'Store deactivated', store_activate: 'Store activated',
   excess_approve: 'Excess approved', excess_reject: 'Excess rejected', excess_correct: 'Excess corrected', move_done: 'Item moved', move_cancelled: 'Move cancelled',
-  issue_approve: 'Short/Dmg/Sold approved', issue_correct: 'Short/Dmg/Sold corrected',
+  recount: 'Recount by picker', issue_approve: 'Short/Dmg/Sold approved', issue_correct: 'Short/Dmg/Sold corrected',
   undo_count: 'Count undone', clear_store_data: 'Store data cleared', delete_count: 'Count deleted (old)' };
 function actLabel(a) { return ACTS[a] || a; }
 function logText(a, d) {
@@ -708,6 +741,8 @@ function logText(a, d) {
   if (a === 'store_create') return `${d.code} – ${d.name} · bin code ${fmtv(d.bin_code)}`;
   if (/^store_/.test(a)) return `${(d.before || {}).code}: ${diff(d.before, d.after) || 'no change'}`;
   if (/^excess_/.test(a)) return `Bin ${d.bin} · ${d.sku} ${d.name || ''}: excess ${d.excess_before} → ${d.excess_after}${d.note ? ' · ' + d.note : ''}`;
+  if (a === 'recount') { const f = o => `good ${o.good} · damage ${o.damage} · short ${o.short} · excess ${o.excess}`;
+    return `Bin ${d.bin} · ${d.sku} ${d.name || ''}: first ${f(d.first)}${d.first.by ? ' (' + d.first.by + ')' : ''} → recount ${f(d.recount)}`; }
   if (/^issue_/.test(a)) { const f = o => o ? `good ${o.good} · damage ${o.damage} · short ${o.short} · sold ${o.sold}` : '';
     return `Bin ${d.bin} · ${d.sku} ${d.name || ''}: ${d.after ? f(d.before) + ' → ' + f(d.after) : 'approved (' + f(d.before) + ')'}${d.note ? ' · ' + d.note : ''}`; }
   if (/^move_/.test(a)) return `${d.sku} ${d.name || ''} · ${d.qty} from ${d.from_bin} to ${d.to_bins || '?'}`;
